@@ -4,12 +4,14 @@
 ![Version](https://img.shields.io/badge/version-1.10.0-informational)
 ![Game](https://img.shields.io/badge/SimCity_4-1.1.641-success)
 ![Platform](https://img.shields.io/badge/platform-Windows_x86-lightgrey)
-[![Build](https://github.com/UlisseWolf/SC4-System-Integration-Module/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/UlisseWolf/SC4-System-Integration-Module/actions/workflows/build.yml)
+[![Build](https://github.com/CAMTeam/SC4-System-Integration-Module/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/CAMTeam/SC4-System-Integration-Module/actions/workflows/build.yml)
 
 **SC4SIM.dll** is the DLL of the **SC4 System Integration Module (SIM)** of the
 [Colossus Addon Mod](https://github.com/UlisseWolf/Colossus_Addon_Mod) for SimCity 4 Deluxe / Rush Hour.
 SIM collects shared game systems that any mod can rely on, without forcing players to install a specific mod
 such as NEON.
+
+**Documentation:** the [Player Guide and the Modding Specification](https://camteam.github.io/) are on the Colossus Addon Mod documentation site.
 
 > **Status:** version 1.10.0, built with MSVC. Advisor rewards, power poles, water management, mixed occupancy and the manufacturing zone are tested in game; the 1.9.3 Afterlife changes (generation resets, saved totals), the 1.9.4 deathcare and the 1.10.0 budget fixes are not yet.
 
@@ -371,7 +373,7 @@ The [gzcom-dll](https://github.com/SC4SDK/gzcom-dll) SDK is a git submodule in `
 submodules:
 
 ```sh
-git clone --recursive -b staging https://github.com/UlisseWolf/SC4-System-Integration-Module.git
+git clone --recursive -b staging https://github.com/CAMTeam/SC4-System-Integration-Module.git
 ```
 
 In a copy cloned without `--recursive`, or to move the SDK to its latest commit, run:
@@ -423,10 +425,14 @@ git tag v1.13.0 && git push origin v1.13.0
 Anyone can check a download:
 
 ```sh
-gh attestation verify SC4SIM-v1.13.0-win32.zip --repo UlisseWolf/SC4-System-Integration-Module \
+gh attestation verify SC4SIM-v1.13.0-win32.zip --repo CAMTeam/SC4-System-Integration-Module \
   --deny-self-hosted-runners --signer-repo memo33/sc4-dll-actions \
   --signer-digest c7aa3d2d748a9bd52a573a79f1f6ba78dde6f25f
 ```
+
+The repository moved from `UlisseWolf` to the `CAMTeam` organization on 4 December 2026. The attestation
+of a release built before the move names the old repository: verify it with
+`--repo UlisseWolf/SC4-System-Integration-Module`.
 
 Publishing the draft starts `sc4pac.yml`, which updates the package in an
 [sc4pac](https://memo33.github.io/sc4pac/) channel with

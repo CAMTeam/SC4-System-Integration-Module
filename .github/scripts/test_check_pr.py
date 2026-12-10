@@ -50,10 +50,31 @@ class BodyTests(unittest.TestCase):
     def test_missing_section_fails(self):
         self.assertTrue(check_pr.check_body("Just a description."))
 
+    def test_box_under_where_is_not_counted(self):
+        body = filled(AI_BOX, where="- [x] Created by a human with no AI input")
+        self.assertFalse(any("checked" in e for e in check_pr.check_body(body)))
+
+    def test_fake_section_in_code_block_is_ignored(self):
+        fake = "```\n## AI disclosure\n- [x] Created by a human with no AI input\n```\n"
+        errors = check_pr.check_body(fake + TEMPLATE)
+        self.assertTrue(any("exactly one" in e for e in errors))
+
+    def test_placeholder_answers_fail(self):
+        for answer in ("TODO", "-", "n/a", "None."):
+            errors = check_pr.check_body(filled(AI_BOX, review=answer))
+            self.assertTrue(any("Adversarial review" in e for e in errors), answer)
+
+    def test_heading_with_colon_is_found(self):
+        body = filled(AI_BOX).replace("## Adversarial review\n", "## Adversarial review:\n")
+        self.assertEqual(check_pr.check_body(body), [])
+
 
 class FileTests(unittest.TestCase):
     def test_dat_files_fail(self):
         self.assertEqual(len(check_pr.check_files(["a/CAM_UI.dat", "b/X.DAT", "src/a.cpp"])), 2)
+
+    def test_other_package_files_fail(self):
+        self.assertEqual(len(check_pr.check_files(["lots/Park.SC4Lot", "x.sc4desc", "m.SC4Model"])), 3)
 
     def test_no_dat_passes(self):
         self.assertEqual(check_pr.check_files(["src/a.cpp", "tools/x/make.py"]), [])

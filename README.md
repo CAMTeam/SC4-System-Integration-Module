@@ -404,11 +404,16 @@ The C runtime is linked statically, so players do not need the Visual C++ Redist
 
 ## Releases
 
-The workflows in `.github/workflows` run only for the `master` branch:
+Work goes into `staging`, the default branch; `master` only receives `staging` for releases. The workflows in
+`.github/workflows`:
 
-- `build.yml` builds `SC4SIM.dll` with CMake (Release | x86) on every push to `master` and every pull request into
-  `master`, and keeps it as a workflow artifact with `SC4SIM.ini`. Work on `staging` is built when it is merged or
-  proposed into `master`.
+- `build.yml` builds `SC4SIM.dll` with CMake (Release | x86) on every push to `staging` or `master` and every pull
+  request into them, and keeps it as a workflow artifact with `SC4SIM.ini`.
+- `tests.yml` runs the tests that need neither the game nor MSVC (the Afterlife equivalence test of
+  `tools/afterlife-test` and the tests of the PR checks script) on the same pushes and pull requests.
+- `pr-checks.yml` checks every pull request into `staging`: the AI disclosure and the adversarial review of
+  `.github/pull_request_template.md` are filled in, and no SC4 package file (`.dat`, `.SC4Lot`, `.SC4Desc`,
+  `.SC4Model`) is committed. Contributors and coding agents follow [`AGENTS.md`](AGENTS.md).
 - `release.yml` runs for a `vMAJOR.MINOR.PATCH` tag (or `v1.13.0-rc.1` for a prerelease). It refuses tags on commits
   that are not in `master` and tags that do not match `SIM_DLL_VERSION_STR` in `src/version.h`. Then the reusable
   workflow of [sc4-dll-actions](https://github.com/memo33/sc4-dll-actions) builds `SC4SIM-<tag>-win32.zip`

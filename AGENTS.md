@@ -21,8 +21,8 @@ Work from the repository root. Read this whole file before your first change.
 - The build needs **Visual Studio 2022 or later** with *Desktop development
   with C++*, **Release | x86** (`SC4SIM.sln`), or CMake:
   `cmake -S . -B build -A Win32` then `cmake --build build --config Release`.
-  Only MSVC works (the power-pole hooks use x86 inline assembly): never try
-  MinGW or clang.
+  Only MSVC works (the power-pole hooks and the I-M zone use x86 inline
+  assembly): never try MinGW or clang.
 - `vendor/gzcom-dll` is a git submodule. If it is empty, the clone was made
   without `--recursive`: run `git submodule update --init --recursive`.
 - If something required is missing (Visual Studio, the game, a file only your
@@ -82,22 +82,27 @@ Work from the repository root. Read this whole file before your first change.
   Report the difference to your human so it can be fixed upstream.
 - **Do not edit** `vendor/`, `.github/`, `CMakeLists.txt`, `SC4SIM.sln`,
   `SC4SIM.vcxproj*`, or the `LICENSE-*.txt` files of ported code, unless the
-  change is explicitly about them. Adding a new source file to the project and
-  CMake lists is allowed.
+  change is explicitly about them. Allowed: adding a new source file to the
+  project and CMake lists, and adding a new test job to
+  `.github/workflows/tests.yml`.
 - **No new dependencies** (libraries, packages, submodules) without your
   human's explicit approval.
 - **No new inline assembly** unless the hook cannot be written otherwise (for
   example a trampoline at a mid-function call site). Keep it minimal, commented
   instruction by instruction, and explain in the PR why C++ was not enough.
-- **Check before patching.** Every code patch verifies the game version
-  (`kSupportedGameVersion = 641`, see `VersionDetection.h`) and the original
-  bytes at the patch site before writing. If either does not match, log it
+- **Check before patching.** Every code patch verifies the game version and
+  the original bytes at the patch site before writing. The version check
+  compares `VersionDetection::GetInstance().GetGameVersion()`
+  (`src/powerpoles/VersionDetection.h`) with a local
+  `constexpr uint16_t kSupportedGameVersion = 641`, as
+  `src/fixes/PortUpgradeFix.cpp` does. If either does not match, log it
   and leave the game untouched.
 - **Respect other DLLs.** When a feature comes from a standalone DLL that may
   also be installed (Advanced Water Management, power-pole customization,
   phantom budget items…), SC4SIM leaves the feature to it. Keep that check for
   every ported feature.
-- **Never edit a `.dat` by hand and never commit one.** Data files are built by
+- **Never edit a `.dat` by hand and never commit one** (nor any other SC4
+  package file: `.SC4Lot`, `.SC4Desc`, `.SC4Model`). Data files are built by
   the scripts in `tools/`: change the script or its inputs (section 5).
 - **No network access, no files written outside the Plugins folder** and
   `SC4SIM.log`. The DLL must never download, upload or run anything.
@@ -146,7 +151,7 @@ game does. Ported code keeps its author credit and its `LICENSE-*.txt` file.
 Every function that re-implements, replaces or hooks game code states in its
 header comment how certain the reconstruction is:
 
-- **verified**: matches the Decomp, or passed the differential test;
+- **verified**: matches the Decomp, or passed a differential test (4.4);
 - **probable**: read from the disassembly, consistent with the game's behaviour,
   not yet measured;
 - **hypothesis**: inferred; tell your human and say what would confirm it.
@@ -156,18 +161,21 @@ game* in the README feature table, as the existing entries do.
 
 ### 4.4 Differential test
 
-<!-- DECIDE (owner): the tool does not exist yet. Until it does, replace "must" with "should" and describe the
-  comparison made by hand in the PR. -->
-
-The repository already has one: `tools/afterlife-test` compares
+A differential test runs the original behaviour and yours with the same
+inputs and counts the differences. The repository has one for a model:
+`tools/afterlife-test` compares
 `src/afterlife/AfterlifeModel.cpp` with the reference Lua engine and fails on
 any mismatch ("cycles compared: 12000 mismatches: 0"). It works because the
 model is plain C++ separated from the game hooks. Use it as the pattern.
 
-When your code replaces a game function, a debug build must be able to run
+There is no generic tool yet for game functions. Until there is one, when
+your code replaces a game function, a debug build **should** be able to run
 both the original and your version with the same inputs, compare the results
-and log every difference to `SC4SIM.log`. The PR reports the result on real
-cities (for example: "3 cities, 12 game years, 48,000 calls, 0 differences"
+and log every difference to `SC4SIM.log`; if that is not possible, the PR
+describes the comparison made instead (by hand, on which cities, with which
+result). Once a generic tool exists, this becomes **must**.
+
+The PR reports the result on real cities (for example: "3 cities, 12 game years, 48,000 calls, 0 differences"
 or the differences that are intended). No replacement is merged with
 unexplained differences.
 
@@ -198,7 +206,10 @@ For data, fidelity means **every value is right and has a reason**.
   Never pick an ID by hand, never count up from an existing one, never use
   "round" values such as `0x10000000`.
 - Before using a new random ID, check that it does not already appear in the
-  vanilla game files, in this repository or in the other CAM repositories.
+  vanilla game files, in this repository or in the other CAMTeam repositories
+  (at least Colossus_Addon_Mod_RCI_Controllers and
+  Colossus-Addon-Mod-Ordinances, where IDs appear in the `.TGI` files). If you
+  cannot reach one of them, say so in the PR.
 - **Replacing an original game entry:** the new entry has **exactly the same
   Type, Group and Instance** as the original, otherwise the game will not
   load it in place of the original. Write in a comment and in the PR which
@@ -278,8 +289,9 @@ Follow the model of
   SC4Radio-Station analysis), so a UI caption that must be translated is set
   at run time from LTEXT.
 - **Encoding:** LTEXT sources are UTF-8. Line breaks inside game texts (CRLF)
-  are data: mark `*.txt` and `*.TGI` as `-text` in `.gitattributes` (as the
-  Ordinances repository does) so Git does not convert them.
+  are data: the PR that adds the first LTEXT sources to this repository also
+  creates `.gitattributes` with `*.txt -text` and `*.TGI -text` (as the
+  Ordinances repository does), so Git does not convert them.
 - **Translations:** English is the source text. When it changes, every
   language is updated in the same PR. Machine translations are allowed: keep
   the same numbers, placeholders and layout as the English text, and mark
@@ -313,8 +325,9 @@ Follow what the repository already does:
 - **Log what a player or modder needs**: one line in `SC4SIM.log` when a
   feature is installed, skipped (wrong version, other DLL loaded, disabled in
   the INI) or fails. Use `SimLog`.
-- **Settings in `SC4SIM.ini`**: every feature has its own section with
-  `Enabled=` and comments that explain each key in plain words. Keep the
+- **Settings in `SC4SIM.ini`**: every feature has its own section (or, for
+  game fixes, its own key in `[GameFixes]`) that can switch it off, and
+  comments that explain each key in plain words. Keep the
   defaults in the code identical to those in the INI.
 - Code a human would not understand without asking an AI is not acceptable,
   however well it works.
@@ -336,8 +349,9 @@ When a change adds or alters a feature, update in the same PR:
   - `Build` (`build.yml`): builds the DLL;
   - `Tests` (`tests.yml`): runs the tests, among them the Afterlife
     equivalence test; a new test is added to this workflow in the same PR;
-  - `PR checks` (`pr-checks.yml`): the AI disclosure is filled in, no `.dat`
-    file is committed.
+  - `PR checks` (`pr-checks.yml`): the AI disclosure and the adversarial
+    review are filled in, no SC4 package file (`.dat`, `.SC4Lot`,
+    `.SC4Desc`, `.SC4Model`) is committed.
 - **One change per pull request.** Unrelated fixes go in separate PRs.
 - Fill in every section of `.github/pull_request_template.md`.
 - **AI disclosure.** The template has four choices:
@@ -347,7 +361,8 @@ When a change adds or alters a feature, update in the same PR:
   - created by a human with no AI input.
 
   **You may not choose for your human.** Check "created autonomously by AI,
-  not reviewed by a human"; only your human changes it to another choice. Fill in the field
+  not reviewed by a human"; only your human changes it to another choice.
+  Fill in the field
   *Where AI was used and why* precisely (for example: "Claude read the
   disassembly of 0x006E92A0 and wrote PortUpgradeFix.cpp; the human chose the
   fix and tested it in game").

@@ -1,12 +1,14 @@
 name: PR checks
 
-# Checks every pull request against AGENTS.md section 7: the AI disclosure and the adversarial review are filled in,
-# and no .dat file is committed. The PR text is read from the event file by a script, never put into a shell command.
+# Checks every pull request into staging against AGENTS.md section 7: the AI disclosure and the adversarial review
+# are filled in, and no SC4 package file is committed. The PR text is read from the event file by a script, never
+# put into a shell command. master only receives staging (merged directly for releases) and Dependabot's action
+# updates, so it is not checked here.
 
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
-    branches: [staging, master]
+    branches: [staging]
 
 permissions:
   contents: read
@@ -17,7 +19,9 @@ concurrency:
 
 jobs:
   pr-rules:
+    if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,10 +29,11 @@ jobs:
           persist-credentials: false
 
       - name: List the files the PR adds or changes
+        # Three dots: only what the PR changes since it left the base branch. -z: names arrive unquoted.
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: git diff --name-only --diff-filter=AMR "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
+        run: git diff -z --name-only --diff-filter=AMRT "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/changed.bin"
 
       - name: Check the PR
-        run: python3 .github/scripts/check_pr.py "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/changed.txt"
+        run: python3 .github/scripts/check_pr.py "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/changed.bin"

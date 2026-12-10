@@ -1,0 +1,34 @@
+name: PR checks
+
+# Checks every pull request against AGENTS.md section 7: the AI disclosure and the adversarial review are filled in,
+# and no .dat file is committed. The PR text is read from the event file by a script, never put into a shell command.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+    branches: [staging, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: List the files the PR adds or changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: git diff --name-only --diff-filter=AMR "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
+
+      - name: Check the PR
+        run: python3 .github/scripts/check_pr.py "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/changed.txt"

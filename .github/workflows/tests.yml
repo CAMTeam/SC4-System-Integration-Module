@@ -1,0 +1,52 @@
+name: Tests
+
+# Runs the tests that need no game and no MSVC (AGENTS.md, workflow step 5). Add every new test here.
+
+on:
+  push:
+    branches: [staging, master]
+  pull_request:
+    branches: [staging, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  afterlife-equivalence:
+    # src/afterlife/AfterlifeModel.cpp against the reference Lua engine (tools/afterlife-test/README.md).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install lupa
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet lupa==2.8
+
+      - name: Build the harness
+        run: g++ -std=c++20 -I src/afterlife tools/afterlife-test/harness.cpp src/afterlife/AfterlifeModel.cpp -o harness
+
+      - name: Compare with the reference Lua
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" tools/afterlife-test/compare_with_lua.py \
+            tools/afterlife-test/reference/AFTERLIFE.lua tools/afterlife-test/reference/PACK_CONSTANTS.lua
+
+  pr-check-script:
+    # The PR checks script itself (.github/scripts/check_pr.py).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test check_pr.py
+        run: python3 .github/scripts/test_check_pr.py

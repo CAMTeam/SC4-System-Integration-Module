@@ -1,12 +1,12 @@
 name: Build
 
-# Builds SC4SIM.dll on every push to master and every pull request into master.
+# Builds SC4SIM.dll on every push to staging or master and every pull request into them.
 
 on:
   push:
-    branches: [master]
+    branches: [staging, master]
   pull_request:
-    branches: [master]
+    branches: [staging, master]
   workflow_dispatch:
 
 permissions:
@@ -18,8 +18,8 @@ concurrency:
 
 jobs:
   build-win32:
-    # A manual run builds only master.
-    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master' }}
+    # A manual run builds only staging or master.
+    if: ${{ github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/staging' }}
     runs-on: windows-2022
 
     steps:

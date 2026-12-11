@@ -52,6 +52,7 @@ set(GZCOM_SOURCES
   ${GZCOM}/src/SCPropertyUtil.cpp
   ${GZCOM}/src/StringResourceManager.cpp
   ${GZCOM}/src/cRZCellMap.cpp
+  ${GZCOM}/src/SC4String.cpp
 )
 add_library(SC4SIM SHARED ${SC4SIM_SOURCES} ${GZCOM_SOURCES})
 target_include_directories(SC4SIM PRIVATE src src/powerpoles src/water src/mixed src/zones src/afterlife vendor/mINI/src ${GZCOM}/include)

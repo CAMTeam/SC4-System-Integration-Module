@@ -55,6 +55,7 @@
     <ClCompile Include="vendor\gzcom-dll\gzcom-dll\src\StringResourceManager.cpp"><Filter>Vendor</Filter></ClCompile>
     <ClCompile Include="vendor\gzcom-dll\gzcom-dll\src\cRZCellMap.cpp"><Filter>Vendor</Filter></ClCompile>
     <ClCompile Include="vendor\gzcom-dll\gzcom-dll\src\SC4String.cpp"><Filter>Vendor</Filter></ClCompile>
+    <ClCompile Include="vendor\gzcom-dll\gzcom-dll\src\STLPORTCharString.cpp"><Filter>Vendor</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\SimLog.h"><Filter>Source</Filter></ClInclude>

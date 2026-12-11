@@ -110,6 +110,9 @@
     <ClCompile Include="vendor\gzcom-dll\gzcom-dll\src\cRZCellMap.cpp">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
+    <ClCompile Include="vendor\gzcom-dll\gzcom-dll\src\SC4String.cpp">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
   </ItemGroup>
   
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

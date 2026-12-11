@@ -1,8 +1,9 @@
 name: PR checks
 
 # Checks every pull request into staging against AGENTS.md section 7: the AI disclosure and the adversarial review
-# are filled in, no tool attribution footer or AI co-author trailer is in the description or the commits, and no SC4
-# package file is committed. The PR text is read from the event file by a script, never put into a shell command. master only receives staging (merged directly for releases) and Dependabot's action
+# are filled in, no tool attribution footer or AI co-author trailer is in the description or in the PR's own
+# commits, and no SC4 package file is committed. The PR text is read from the event file by a script, never put into
+# a shell command. master only receives staging (merged directly for releases) and Dependabot's action
 # updates, so it is not checked here.
 
 on:
@@ -35,7 +36,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           git diff -z --name-only --diff-filter=AMRT "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/changed.bin"
-          git log -z --format=%B "$BASE_SHA..$HEAD_SHA" > "$RUNNER_TEMP/commits.bin"
+          # The PR's own commits: no merge commits, nothing already on master (older history there is left alone).
+          git log -z --no-merges --format=%B "$BASE_SHA..$HEAD_SHA" --not origin/master > "$RUNNER_TEMP/commits.bin"
 
       - name: Check the PR
         run: python3 .github/scripts/check_pr.py "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/changed.bin" "$RUNNER_TEMP/commits.bin"

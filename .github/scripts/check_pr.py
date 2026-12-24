@@ -46,6 +46,13 @@ ATTRIBUTION_PATTERNS = [
                r"\.github\.com|jules@google\.com)[^\n]*$", re.I | re.M),
 ]
 
+# The one footer allowed, and only in the PR description: Claude Code adds it again on every edit, so the author cannot
+# remove it. The whole line must match: another tool, text or link next to it is still refused. The rule (---) that
+# Claude Code puts above the footer belongs to it.
+CLAUDE_CODE_FOOTER = re.compile(r"(?:^---[ \t]*\n\s*)?^(?:[^\w\n]|_)*Generated (?:by|with) "
+                                r"(?:Claude Code|\[Claude Code\]\(https://claude\.(?:ai|com)/[\w/-]*\))[_*. \t]*$",
+                                re.I | re.M)
+
 # Answers that leave a required section empty in practice.
 PLACEHOLDERS = {"", "-", "--", "n/a", "na", "none", "todo", "tbd", "wip", "...", "?"}
 
@@ -83,7 +90,8 @@ def is_placeholder(text):
 
 def check_body(body):
     errors = []
-    body = clean(body)
+    # Taken out before the sections are read, so the footer never counts as the answer of a section.
+    body, footers = CLAUDE_CODE_FOOTER.subn("", clean(body))
 
     boxes = section(body, "AI disclosure", stop_at_any_heading=True)
     if boxes is None:
@@ -95,6 +103,9 @@ def check_body(body):
 
     if checked and checked[0] != NO_AI and is_placeholder(section(body, "Where AI was used and why")):
         errors.append("'Where AI was used and why': say which tool or model did which part, and why.")
+
+    if checked == [NO_AI] and footers:
+        errors.append("The Claude Code footer contradicts the 'no AI input' box: check the right box.")
 
     if is_placeholder(section(body, "Adversarial review")):
         errors.append("'Adversarial review': mandatory (AGENTS.md, workflow step 9). Say who reviewed the diff, "

@@ -31,6 +31,8 @@
 // (first in-game test: the button did not switch the graph and stayed checked). Every created button now takes the
 // notification target of the buttons of the UI, so the game selects the graph and keeps the radio state itself.
 //
+// Confidence of both hooks: probable (read from the disassembly; see docs/graph-window.md for what was seen in game).
+//
 ////////////////////////////////////////////////////////////////////////////
 
 #include "GraphButtons.h"
@@ -66,6 +68,8 @@ EXTERN_C IMAGE_DOS_HEADER __ImageBase;
 
 namespace
 {
+	constexpr uint16_t kSupportedGameVersion = 641;
+	// Source: disasm, also for kPanelField.
 	constexpr uintptr_t kBuildGraphsUiCall = 0x007F4665;   // call cSC4ControlPanel::BuildGraphsUI
 	constexpr uintptr_t kBuildGraphsUi = 0x007EDEB0;
 	constexpr size_t kPanelField = 0x304;                   // cIGZWin* radio-button panel (0x0A4A8176)
@@ -100,6 +104,7 @@ namespace
 	// The graph window's message handler (cIGZWinProc::DoWinProcMessage of the object built at 0x0076CFE0), slot 3
 	// of its vtable 0x00AB4FE0: button clicks of the Graphs window (message type 3, 0x287259F6, button ID) arrive
 	// there; the Previous / Next clicks are taken before it.
+	// Source: disasm.
 	constexpr uintptr_t kGraphProcSlot = 0x00AB4FEC;
 	constexpr uintptr_t kGraphProc = 0x0076E500;
 	constexpr uint32_t kButtonClickMessage = 0x287259F6;
@@ -243,6 +248,271 @@ namespace
 		info.name.Sprintf("Graph 0x%02X", instance);
 	}
 
+	// Every graph exemplar, with the button it already has in the UI (the Maxis ones) or none.
+	std::vector<GraphInfo> CollectGraphs(cIGZPersistResourceManager* resources, cIGZWin* container)
+	{
+		std::vector<GraphInfo> graphs;
+		for (uint32_t instance = 1; instance <= 0xFF; ++instance)
+		{
+			if (resources->TestForKey(cGZPersistResourceKey(kExemplarType, kGraphGroup, instance)))
+			{
+				GraphInfo& info = graphs.emplace_back();
+				info.instance = instance;
+				info.button = container->GetChildWindowFromID(kGraphButtonBase + instance);
+				ReadGraphInfo(resources, info);
+			}
+		}
+		return graphs;
+	}
+
+	struct ColumnEdges
+	{
+		std::array<int32_t, kColumns> left = kColumnLeft;
+		std::array<int32_t, kColumns> right = kColumnRight;
+
+		// The column that holds a button with this left edge.
+		int32_t ColumnAt(int32_t x) const
+		{
+			int32_t column = 0;
+			for (int32_t c = 1; c < kColumns; ++c)
+			{
+				if (x >= left[c]) column = c;
+			}
+			return column;
+		}
+	};
+
+	// Column geometry from the Maxis buttons of the UI (CAM_UI.dat can make the window wider): each column spans the
+	// buttons the UI puts in it; a column without one keeps the vanilla 166-pixel layout.
+	ColumnEdges MeasureColumns(const std::vector<GraphInfo>& graphs)
+	{
+		ColumnEdges edges;
+		std::array<bool, kColumns> seen{};
+		for (const GraphInfo& info : graphs)
+		{
+			if (!info.button || !info.listed || info.hidden || info.column < 0 || info.column >= kColumns) continue;
+			const int32_t c = info.column;
+			edges.left[c] = seen[c] ? std::min(edges.left[c], info.button->GetL()) : info.button->GetL();
+			edges.right[c] = seen[c] ? std::max(edges.right[c], info.button->GetR()) : info.button->GetR();
+			seen[c] = true;
+		}
+		return edges;
+	}
+
+	struct ButtonCounts
+	{
+		uint32_t hidden = 0, ignored = 0, kept = 0;
+		uint32_t added = 0, moved = 0, routed = 0;
+	};
+
+	using CellGrid = std::array<std::array<bool, kColumns>, kMaxRows>; // taken cells, by row and column
+
+	// A Maxis graph (its button is in the UI) whose exemplar has no Graph Button Cell was replaced by a plugin loaded
+	// after CAM_Exemplar_Graphs.dat: its button stays where the UI puts it, so the graph is not lost.
+	void KeepMaxisButton(GraphInfo& info, const ColumnEdges& edges, CellGrid& taken)
+	{
+		info.column = edges.ColumnAt(info.button->GetL());
+		info.row = std::clamp((info.button->GetT() + kRowHeight / 2 - 1) / kRowHeight, 0, kMaxRows - 1);
+		info.keep = true;
+		taken[info.row][info.column] = true;
+		SimLog::Write(SimLog::Level::Warning,
+			"GraphWindow: graph 0x%02X \"%s\" has no Graph Button Cell (replaced by another plugin?); its Maxis button stays at column %d, row %d.",
+			info.instance, info.name.ToChar(), info.column, info.row);
+	}
+
+	// Cells, step 1: graphs without Graph Button Cell, or with Graph Button Hidden, get no button, and a button of the UI
+	// is hidden; Maxis buttons that lost their cell are kept.
+	void HideOrKeepButtons(std::vector<GraphInfo>& graphs, const ColumnEdges& edges, CellGrid& taken, ButtonCounts& counts)
+	{
+		for (GraphInfo& info : graphs)
+		{
+			if (!info.listed && !info.hidden && info.button)
+			{
+				KeepMaxisButton(info, edges, taken);
+				++counts.kept;
+				continue;
+			}
+			if (!info.listed && !info.hidden)
+			{
+				SimLog::Write(SimLog::Level::Debug, "GraphWindow: graph 0x%02X \"%s\" has no Graph Button Cell; ignored.",
+					info.instance, info.name.ToChar());
+				++counts.ignored;
+				info.hidden = true;
+			}
+			else if (info.hidden)
+			{
+				++counts.hidden;
+			}
+			if (!info.hidden) continue;
+			if (info.button) info.button->HideWindow();
+			info.row = -1;
+		}
+	}
+
+	// Cells, step 2: the other graphs (lowest instance first) take the cell they ask for.
+	void TakeAskedCells(std::vector<GraphInfo>& graphs, CellGrid& taken)
+	{
+		for (GraphInfo& info : graphs)
+		{
+			if (info.hidden || info.keep || !info.hasCell) continue;
+			if (taken[info.row][info.column])
+			{
+				SimLog::Write(SimLog::Level::Warning, "GraphWindow: graph 0x%02X: cell (%d, %d) is taken; next free cell used.",
+					info.instance, info.column, info.row);
+				info.hasCell = false;
+				continue;
+			}
+			taken[info.row][info.column] = true;
+		}
+	}
+
+	// Cells, step 3: graphs whose cell is outside the grid or taken fill the free cells row by row.
+	void TakeFreeCells(std::vector<GraphInfo>& graphs, CellGrid& taken)
+	{
+		int32_t nextCell = 0;
+		for (GraphInfo& info : graphs)
+		{
+			if (info.hidden || info.keep || info.hasCell) continue;
+			while (nextCell < kMaxRows * kColumns && taken[nextCell / kColumns][nextCell % kColumns]) ++nextCell;
+			if (nextCell >= kMaxRows * kColumns)
+			{
+				SimLog::Write(SimLog::Level::Warning, "GraphWindow: no free cell for graph 0x%02X.", info.instance);
+				info.row = -1;
+				continue;
+			}
+			info.row = nextCell / kColumns;
+			info.column = nextCell % kColumns;
+			taken[info.row][info.column] = true;
+		}
+	}
+
+	// Rows of a page: as many as the button container has (6).
+	int32_t RowsPerPage(cIGZWin* container)
+	{
+		return std::max(1, (container->GetB() - container->GetT() - 1 + kRowHeight - 1) / kRowHeight);
+	}
+
+	void AssignCells(std::vector<GraphInfo>& graphs, const ColumnEdges& edges, cIGZWin* container, ButtonCounts& counts)
+	{
+		CellGrid taken{};
+		HideOrKeepButtons(graphs, edges, taken, counts);
+		// The page-button cell of every page (last row of the right column) stays free when the UI has the buttons.
+		if (container->GetChildWindowFromID(kNavPrevId))
+		{
+			const int32_t pageRows = RowsPerPage(container);
+			for (int32_t row = pageRows - 1; row < kMaxRows; row += pageRows) taken[row][kNavColumn] = true;
+		}
+		TakeAskedCells(graphs, taken);
+		TakeFreeCells(graphs, taken);
+	}
+
+	// Notification target of the buttons loaded with the UI: the window whose handler (0x0076E500) selects the graph of
+	// the clicked button (ID 0x4000 + instance). Buttons created from the template get it too (see the header).
+	cIGZWin* FindClickTarget(const std::vector<GraphInfo>& graphs, cIGZWin* container)
+	{
+		for (const GraphInfo& info : graphs)
+		{
+			cIGZWin* const target = info.button ? info.button->GetNotificationTarget() : nullptr;
+			if (target) return target;
+		}
+		cIGZWin* const nav = container->GetChildWindowFromID(kNavPrevId);
+		return nav ? nav->GetNotificationTarget() : nullptr;
+	}
+
+	// Creates the button of a graph from the template UI. False if the game does not create it.
+	bool CreateGraphButton(cIGZUIScriptService* scripts, cIGZWin* container, cIGZWin* clickTarget, const GraphInfo& info,
+		cRZAutoRefCount<cIGZWin>& button, ButtonCounts& counts)
+	{
+		if (!scripts->CreateWindowFromScript(cGZPersistResourceKey(kUiType, kUiGroup, kButtonTemplateUi), container,
+			kButtonTemplateId, GZIID_cIGZWin, button.AsPPVoid()) || !button)
+		{
+			SimLog::Write(SimLog::Level::Warning, "GraphWindow: button for graph 0x%02X not created.", info.instance);
+			return false;
+		}
+		button->SetID(kGraphButtonBase + info.instance);
+		button->SetCaption(info.name);
+		++counts.added;
+		cIGZWin* const ownTarget = button->GetNotificationTarget();
+		if (clickTarget && ownTarget != clickTarget)
+		{
+			button->SetNotificationTarget(clickTarget);
+			++counts.routed;
+		}
+		else if (!clickTarget)
+		{
+			SimLog::Write(SimLog::Level::Warning,
+				"GraphWindow: button for graph 0x%02X created, but no button of the UI gives its click target; it may not "
+				"switch the graph.", info.instance);
+		}
+		SimLog::Write(SimLog::Level::Debug, "GraphWindow: button 0x%04X click target %p (template gave %p).",
+			kGraphButtonBase + info.instance, static_cast<void*>(button->GetNotificationTarget()), static_cast<void*>(ownTarget));
+		return true;
+	}
+
+	// Puts every button in its cell, creating the missing ones: row r of Graph Button Cell is row r % rows of page
+	// r / rows. Returns the last page used.
+	int32_t PlaceButtons(std::vector<GraphInfo>& graphs, const ColumnEdges& edges, cIGZWin* container,
+		cIGZUIScriptService* scripts, ButtonCounts& counts)
+	{
+		cIGZWin* const clickTarget = FindClickTarget(graphs, container);
+		const int32_t pageRows = RowsPerPage(container);
+		int32_t lastPage = 0;
+		pageButtons.clear();
+		for (GraphInfo& info : graphs)
+		{
+			if (info.row < 0) continue;
+			if (info.keep)
+			{
+				// Kept where the UI has it: on the first page if the UI shows it, else on the second.
+				const int32_t page = info.button->IsVisible() ? 0 : 1;
+				AddPageButton(info.button, page);
+				lastPage = std::max(lastPage, page);
+				continue;
+			}
+			cIGZWin* button = info.button;
+			cRZAutoRefCount<cIGZWin> created;
+			if (button)
+			{
+				++counts.moved;
+			}
+			else
+			{
+				if (!CreateGraphButton(scripts, container, clickTarget, info, created, counts)) continue;
+				button = created;
+			}
+			const int32_t page = info.row / pageRows;
+			const int32_t top = 1 + (info.row % pageRows) * kRowHeight;
+			button->SetArea(edges.left[info.column], top, edges.right[info.column], top + kRowHeight);
+			AddPageButton(button, page);
+			lastPage = std::max(lastPage, page);
+			SimLog::Write(SimLog::Level::Debug, "GraphWindow: button 0x%04X \"%s\" on page %d, column %d, row %d.",
+				kGraphButtonBase + info.instance, info.name.ToChar(), page + 1, info.column, info.row % pageRows);
+		}
+		return lastPage;
+	}
+
+	// One page is shown at a time; Previous / Next (CAM_UI.dat) turn the pages.
+	void SetUpPages(cIGZWin* container, int32_t pages)
+	{
+		pageCount = pages;
+		buttonContainer = container;
+		navPrev = container->GetChildWindowFromID(kNavPrevId);
+		navNext = container->GetChildWindowFromID(kNavNextId);
+		navLabel = container->GetChildWindowFromID(kNavLabelId);
+		for (cIGZWin* const nav : { static_cast<cIGZWin*>(navPrev), static_cast<cIGZWin*>(navNext), static_cast<cIGZWin*>(navLabel) })
+		{
+			if (!nav) continue;
+			if (pageCount > 1) nav->ShowWindow(); else nav->HideWindow();
+		}
+		if (pageCount > 1 && (!navPrev || !navNext || !procPatched))
+		{
+			SimLog::Write(SimLog::Level::Warning,
+				"GraphWindow: %d pages but no page buttons (CAM_UI.dat %s); only the first page can be shown.",
+				pageCount, procPatched ? "without Previous / Next" : "handler not patched");
+		}
+		ShowPage(0);
+	}
+
 	void AddGraphButtons(void* controlPanel)
 	{
 		cIGZWin* const panel = *reinterpret_cast<cIGZWin**>(static_cast<uint8_t*>(controlPanel) + kPanelField);
@@ -264,19 +534,7 @@ namespace
 			return;
 		}
 
-		// Every graph exemplar, with the button it already has in the UI (the Maxis ones) or none.
-		std::vector<GraphInfo> graphs;
-		for (uint32_t instance = 1; instance <= 0xFF; ++instance)
-		{
-			if (resources->TestForKey(cGZPersistResourceKey(kExemplarType, kGraphGroup, instance)))
-			{
-				GraphInfo& info = graphs.emplace_back();
-				info.instance = instance;
-				info.button = container->GetChildWindowFromID(kGraphButtonBase + instance);
-				ReadGraphInfo(resources, info);
-			}
-		}
-
+		std::vector<GraphInfo> graphs = CollectGraphs(resources, container);
 		// Without any Graph Button Cell (Maxis files only) the window stays as the game built it.
 		if (std::none_of(graphs.begin(), graphs.end(), [](const GraphInfo& info) { return info.listed; }))
 		{
@@ -285,192 +543,14 @@ namespace
 			return;
 		}
 
-		// Column geometry from the Maxis buttons of the UI (CAM_UI.dat can make the window wider): each column spans the
-		// buttons the UI puts in it; a column without one keeps the vanilla 166-pixel layout.
-		std::array<int32_t, kColumns> columnLeft = kColumnLeft;
-		std::array<int32_t, kColumns> columnRight = kColumnRight;
-		std::array<bool, kColumns> columnSeen{};
-		for (const GraphInfo& info : graphs)
-		{
-			if (!info.button || !info.listed || info.hidden || info.column < 0 || info.column >= kColumns) continue;
-			const int32_t c = info.column;
-			columnLeft[c] = columnSeen[c] ? std::min(columnLeft[c], info.button->GetL()) : info.button->GetL();
-			columnRight[c] = columnSeen[c] ? std::max(columnRight[c], info.button->GetR()) : info.button->GetR();
-			columnSeen[c] = true;
-		}
-
-		// Cells. 1) Graphs without Graph Button Cell, or with Graph Button Hidden, are ignored: no button, a button of
-		// the UI is hidden. 2) The others (lowest instance first) take their cell; buttons of the UI are moved there.
-		// 3) Those whose cell is outside the grid or taken fill the free cells row by row.
-		uint32_t hiddenCount = 0;
-		uint32_t ignoredCount = 0;
-		uint32_t keptCount = 0;
-		std::array<std::array<bool, kColumns>, kMaxRows> taken{};
-		for (GraphInfo& info : graphs)
-		{
-			// A Maxis graph (its button is in the UI) whose exemplar has no Graph Button Cell was replaced by a plugin
-			// loaded after CAM_Exemplar_Graphs.dat: its button stays where the UI puts it, so the graph is not lost.
-			if (!info.listed && !info.hidden && info.button)
-			{
-				const int32_t left = info.button->GetL();
-				int32_t column = 0;
-				for (int32_t c = 1; c < kColumns; ++c)
-				{
-					if (left >= columnLeft[c]) column = c;
-				}
-				info.column = column;
-				info.row = std::clamp((info.button->GetT() + kRowHeight / 2 - 1) / kRowHeight, 0, kMaxRows - 1);
-				info.keep = true;
-				taken[info.row][info.column] = true;
-				++keptCount;
-				SimLog::Write(SimLog::Level::Warning,
-					"GraphWindow: graph 0x%02X \"%s\" has no Graph Button Cell (replaced by another plugin?); its Maxis button stays at column %d, row %d.",
-					info.instance, info.name.ToChar(), info.column, info.row);
-				continue;
-			}
-			if (!info.listed && !info.hidden)
-			{
-				SimLog::Write(SimLog::Level::Debug, "GraphWindow: graph 0x%02X \"%s\" has no Graph Button Cell; ignored.",
-					info.instance, info.name.ToChar());
-				++ignoredCount;
-				info.hidden = true;
-			}
-			else if (info.hidden)
-			{
-				++hiddenCount;
-			}
-			if (!info.hidden) continue;
-			if (info.button) info.button->HideWindow();
-			info.row = -1;
-		}
-		// The page-button cell of every page (last row of the right column) stays free when the UI has the buttons.
-		cIGZWin* const navInUi = container->GetChildWindowFromID(kNavPrevId);
-		const int32_t pageRowsForNav = std::max(1, (container->GetB() - container->GetT() - 1 + kRowHeight - 1) / kRowHeight);
-		if (navInUi)
-		{
-			for (int32_t row = pageRowsForNav - 1; row < kMaxRows; row += pageRowsForNav) taken[row][kNavColumn] = true;
-		}
-		for (GraphInfo& info : graphs)
-		{
-			if (info.hidden || info.keep || !info.hasCell) continue;
-			if (taken[info.row][info.column])
-			{
-				SimLog::Write(SimLog::Level::Warning, "GraphWindow: graph 0x%02X: cell (%d, %d) is taken; next free cell used.",
-					info.instance, info.column, info.row);
-				info.hasCell = false;
-				continue;
-			}
-			taken[info.row][info.column] = true;
-		}
-		int32_t nextCell = 0;
-		for (GraphInfo& info : graphs)
-		{
-			if (info.hidden || info.keep || info.hasCell) continue;
-			while (nextCell < kMaxRows * kColumns && taken[nextCell / kColumns][nextCell % kColumns]) ++nextCell;
-			if (nextCell >= kMaxRows * kColumns)
-			{
-				SimLog::Write(SimLog::Level::Warning, "GraphWindow: no free cell for graph 0x%02X.", info.instance);
-				info.row = -1;
-				continue;
-			}
-			info.row = nextCell / kColumns;
-			info.column = nextCell % kColumns;
-			taken[info.row][info.column] = true;
-		}
-
-		// Notification target of the buttons loaded with the UI: the window whose handler (0x0076E500) selects the graph
-		// of the clicked button (ID 0x4000 + instance). Buttons created from the template get it too (see the header).
-		cIGZWin* clickTarget = nullptr;
-		for (const GraphInfo& info : graphs)
-		{
-			if (info.button && (clickTarget = info.button->GetNotificationTarget()) != nullptr) break;
-		}
-		if (!clickTarget)
-		{
-			if (cIGZWin* const nav = container->GetChildWindowFromID(kNavPrevId)) clickTarget = nav->GetNotificationTarget();
-		}
-
-		// Pages of as many rows as the button container has (6): row r of Graph Button Cell is row r % rows of page
-		// r / rows. One page is shown at a time; Previous / Next (CAM_UI.dat) turn the pages.
-		const int32_t pageRows = std::max(1, (container->GetB() - container->GetT() - 1 + kRowHeight - 1) / kRowHeight);
-		uint32_t added = 0;
-		uint32_t moved = 0;
-		uint32_t routed = 0;
-		pageButtons.clear();
-		int32_t lastPage = 0;
-		for (GraphInfo& info : graphs)
-		{
-			if (info.row < 0) continue;
-			cIGZWin* button = info.button;
-			cRZAutoRefCount<cIGZWin> created;
-			if (info.keep)
-			{
-				// Kept where the UI has it: on the first page if the UI shows it, else on the second.
-				const int32_t page = button->IsVisible() ? 0 : 1;
-				AddPageButton(button, page);
-				lastPage = std::max(lastPage, page);
-				continue;
-			}
-			if (!button)
-			{
-				if (!scripts->CreateWindowFromScript(cGZPersistResourceKey(kUiType, kUiGroup, kButtonTemplateUi), container,
-					kButtonTemplateId, GZIID_cIGZWin, created.AsPPVoid()) || !created)
-				{
-					SimLog::Write(SimLog::Level::Warning, "GraphWindow: button for graph 0x%02X not created.", info.instance);
-					continue;
-				}
-				button = created;
-				button->SetID(kGraphButtonBase + info.instance);
-				button->SetCaption(info.name);
-				++added;
-				cIGZWin* const ownTarget = button->GetNotificationTarget();
-				if (clickTarget && ownTarget != clickTarget)
-				{
-					button->SetNotificationTarget(clickTarget);
-					++routed;
-				}
-				else if (!clickTarget)
-				{
-					SimLog::Write(SimLog::Level::Warning,
-						"GraphWindow: button for graph 0x%02X created, but no button of the UI gives its click target; it may not "
-						"switch the graph.", info.instance);
-				}
-				SimLog::Write(SimLog::Level::Debug, "GraphWindow: button 0x%04X click target %p (template gave %p).",
-					kGraphButtonBase + info.instance, static_cast<void*>(button->GetNotificationTarget()), static_cast<void*>(ownTarget));
-			}
-			else
-			{
-				++moved;
-			}
-			const int32_t page = info.row / pageRows;
-			const int32_t top = 1 + (info.row % pageRows) * kRowHeight;
-			button->SetArea(columnLeft[info.column], top, columnRight[info.column], top + kRowHeight);
-			AddPageButton(button, page);
-			lastPage = std::max(lastPage, page);
-			SimLog::Write(SimLog::Level::Debug, "GraphWindow: button 0x%04X \"%s\" on page %d, column %d, row %d.",
-				kGraphButtonBase + info.instance, info.name.ToChar(), page + 1, info.column, info.row % pageRows);
-		}
-
-		pageCount = lastPage + 1;
-		buttonContainer = container;
-		navPrev = container->GetChildWindowFromID(kNavPrevId);
-		navNext = container->GetChildWindowFromID(kNavNextId);
-		navLabel = container->GetChildWindowFromID(kNavLabelId);
-		for (cIGZWin* const nav : { static_cast<cIGZWin*>(navPrev), static_cast<cIGZWin*>(navNext), static_cast<cIGZWin*>(navLabel) })
-		{
-			if (!nav) continue;
-			if (pageCount > 1) nav->ShowWindow(); else nav->HideWindow();
-		}
-		if (pageCount > 1 && (!navPrev || !navNext || !procPatched))
-		{
-			SimLog::Write(SimLog::Level::Warning,
-				"GraphWindow: %d pages but no page buttons (CAM_UI.dat %s); only the first page can be shown.",
-				pageCount, procPatched ? "without Previous / Next" : "handler not patched");
-		}
-		ShowPage(0);
+		ButtonCounts counts;
+		const ColumnEdges edges = MeasureColumns(graphs);
+		AssignCells(graphs, edges, container, counts);
+		SetUpPages(container, PlaceButtons(graphs, edges, container, scripts, counts) + 1);
 		SimLog::Write(SimLog::Level::Info,
 			"GraphWindow: %u graphs, %u buttons added (%u routed to the graph handler), %u moved, %u hidden, %u ignored, %u Maxis buttons kept; %d page(s) of %d rows.",
-			static_cast<unsigned>(graphs.size()), added, routed, moved, hiddenCount, ignoredCount, keptCount, pageCount, pageRows);
+			static_cast<unsigned>(graphs.size()), counts.added, counts.routed, counts.moved, counts.hidden, counts.ignored,
+			counts.kept, pageCount, RowsPerPage(container));
 	}
 
 	void __fastcall BuildGraphsUiHook(void* controlPanel, void* /*edx*/)
@@ -496,7 +576,7 @@ void GraphButtons::OnStart()
 void GraphButtons::PostAppInit()
 {
 	if (!enabled) return;
-	if (VersionDetection::GetInstance().GetGameVersion() != 641)
+	if (VersionDetection::GetInstance().GetGameVersion() != kSupportedGameVersion)
 	{
 		SimLog::Write(SimLog::Level::Warning, "GraphWindow: needs SimCity 4 1.1.641; graph buttons not added.");
 		return;

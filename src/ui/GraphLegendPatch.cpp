@@ -15,6 +15,7 @@
 // are 8-bit immediates that cannot hold more than 17 extra pixels, so every site jumps to a small block of code of
 // the DLL that runs the same instructions with 32-bit offsets and jumps back. Each site's bytes are checked first;
 // nothing is patched unless all five match, and the bytes are restored when the game closes.
+// Confidence: probable (read from the disassembly, not yet tested in game).
 //
 ////////////////////////////////////////////////////////////////////////////
 
@@ -42,7 +43,7 @@ namespace
 		uintptr_t resume;               // address after the overwritten bytes
 	};
 
-	// The five sites of 0x0076DAF1, each with the instructions it overwrites.
+	// The five sites of 0x0076DAF1, each with the instructions it overwrites. Source: disasm.
 	const Site kSites[] = {
 		{ 0x0076DD4B, { 0x83, 0xE8, 0x14, 0x83, 0xEA, 0x6E }, 0x0076DD51 },             // sub eax,14h; sub edx,6Eh
 		{ 0x0076E0F3, { 0x2B, 0xDA, 0x83, 0xEB, 0x6A }, 0x0076E0F8 },                   // sub ebx,edx; sub ebx,6Ah
@@ -50,7 +51,9 @@ namespace
 		{ 0x0076E162, { 0x83, 0xC2, 0x94, 0x52, 0x8B, 0xC8 }, 0x0076E168 },             // add edx,-6Ch; push edx; mov ecx,eax
 		{ 0x0076E1F8, { 0x83, 0xEB, 0x5A, 0xE8, 0xE0, 0x49, 0xE9, 0xFF }, 0x0076E200 }, // sub ebx,5Ah; call 00602BE0
 	};
+	// The function called by the instructions overwritten at the last site. Source: disasm.
 	constexpr uintptr_t kCallTarget = 0x00602BE0;
+	constexpr uint16_t kSupportedGameVersion = 641;
 
 	int32_t extraWidth = 40;
 	uint8_t* cave = nullptr;
@@ -120,7 +123,7 @@ void GraphLegendPatch::PostAppInit()
 		SimLog::Write(SimLog::Level::Info, "GraphLegend: LegendExtraWidth=0, legend unchanged.");
 		return;
 	}
-	if (VersionDetection::GetInstance().GetGameVersion() != 641)
+	if (VersionDetection::GetInstance().GetGameVersion() != kSupportedGameVersion)
 	{
 		SimLog::Write(SimLog::Level::Warning, "GraphLegend: needs SimCity 4 1.1.641; legend unchanged.");
 		return;

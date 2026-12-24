@@ -18,4 +18,23 @@ namespace SeaportFixModel
 	{
 		return factors.commercial > factors.industrial;
 	}
+
+	// Replaces a port stage and keeps the demand simulator's books balanced. `utilisation` is the one applied to the
+	// demand simulator for this port. The callbacks:
+	//   removeOld(u): takes out the old stage's effects at utilisation u; false if they cannot be identified;
+	//   upgrade():    the game's upgrade; false if it fails;
+	//   addNew(u):    adds the new stage's effects at utilisation u; false if they cannot be identified.
+	// The new stage starts at the old one's utilisation, so the port gives relief without a gap until the next monthly
+	// update, which removes exactly what was added here and applies the real utilisation. If the upgrade fails or the new
+	// stage is unknown, nothing is applied and `utilisation` stays 0.
+	template <typename RemoveOld, typename Upgrade, typename AddNew>
+	bool ReplaceStage(float& utilisation, RemoveOld removeOld, Upgrade upgrade, AddNew addNew)
+	{
+		const float carried = utilisation;
+		if (carried == 0.0f || !removeOld(carried)) return upgrade();
+		utilisation = 0.0f;
+		const bool upgraded = upgrade();
+		if (upgraded && addNew(carried)) utilisation = carried;
+		return upgraded;
+	}
 }

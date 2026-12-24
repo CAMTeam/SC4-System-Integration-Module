@@ -84,14 +84,14 @@ it and says so in the log:
    [Building](#building)).
 2. Copy `SC4SIM.dll` and, optionally, `SC4SIM.ini` to your SimCity 4 **Plugins** folder.
 3. Start the game. `SC4SIM.log`, created next to the DLL, should report:
-   - `SC4 SIM DLL 1.13.1`;
+   - `SC4 SIM DLL 1.13.2`;
    - `PowerPoleCustomization: installed N of N patches`;
    - `AdvancedWater: installed the water building query UI hook`;
    - `MixedOccupancy: enabled (...)`;
    - `ManufacturingZone: enabled, zone slot 13 ...` (on by default);
    - `Afterlife: run_afterlife_balance_variables registered` when a city opens;
    - `FundingSliderFix: department budgets resync full funding with the buildings' current costs every month.`
-   - `PortUpgradeFix: port upgrades remove the old stage's demand effects before the new stage replaces it.`
+   - `PortUpgradeFix: port upgrades move the demand effects from the old stage to the new one.`
 
 ## Advisor rewards
 

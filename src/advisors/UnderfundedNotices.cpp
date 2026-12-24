@@ -34,6 +34,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <string>
+#include <tuple>
 
 EXTERN_C IMAGE_DOS_HEADER __ImageBase;
 
@@ -142,70 +143,64 @@ namespace
 		return true;
 	}
 
-	void Apply(cISC4City* city)
-	{
-		cISC4AdvisorSystem* advisors = city ? city->GetAdvisorSystem() : nullptr;
-		cISCLua* lua = advisors ? advisors->GetScriptingContext() : nullptr;
-		if (!lua)
-		{
-			SimLog::Write(SimLog::Level::Warning, "UnderfundedNotices: no advisor scripting context: priorities not set.");
-			return;
-		}
+	constexpr double kKeepPriority = -1.0; // any negative value: priorities are 0 to 100
+	using Priorities = std::array<double, std::tuple_size_v<decltype(notices)>>;
 
-		std::array<double, notices.size()> values{};
+	// The number of every notice's priority; kKeepPriority where the city's Lua does not define it.
+	Priorities ResolvePriorities(cISCLua* lua)
+	{
+		Priorities values{};
 		for (size_t k = 0; k < notices.size(); ++k)
 		{
 			if (!ResolvePriority(lua, notices[k].priority, values[k]))
 			{
 				SimLog::Write(SimLog::Level::Warning, "UnderfundedNotices: tuning_constants.ADVICE_PRIORITY_%s is not defined: %s keeps its priority.",
 					notices[k].priority.c_str(), notices[k].name);
-				values[k] = -1.0;
+				values[k] = kKeepPriority;
 			}
 		}
+		return values;
+	}
 
-		const int32_t top = lua->GetTop();
-		lua->GetGlobal("advices");
-		if (!lua->IsTable(-1))
-		{
-			lua->SetTop(top);
-			SimLog::Write(SimLog::Level::Warning, "UnderfundedNotices: the advisor Lua has no advices table: priorities not set.");
-			return;
-		}
-		lua->PushString("n");
+	// Field `name` of the table at the top of the stack; 0 if it is not a number.
+	double ReadNumberField(cISCLua* lua, const char* name)
+	{
+		lua->PushString(name);
 		lua->GetTable(-2);
-		const int32_t count = lua->IsNumber(-1) ? static_cast<int32_t>(lua->ToNumber(-1)) : 0;
+		const double value = lua->IsNumber(-1) ? lua->ToNumber(-1) : 0.0;
 		lua->Pop(1);
+		return value;
+	}
 
-		unsigned set = 0;
-		for (int32_t i = 1; i <= count; ++i)
+	// The advice record at the top of the stack has the FUN title, not the Maxis one.
+	bool HasFunTitle(cISCLua* lua, const Notice& notice)
+	{
+		lua->PushString("title");
+		lua->GetTable(-2);
+		const bool fun = lua->IsString(-1) && StartsWithIgnoreCase(lua->ToString(-1), notice.funTitle);
+		lua->Pop(1);
+		return fun;
+	}
+
+	// Sets the priority of the advice record at the top of the stack, if it is a FUN notice. True if it was set.
+	bool SetNoticePriority(cISCLua* lua, const Priorities& values)
+	{
+		const uint32_t guid = static_cast<uint32_t>(static_cast<int64_t>(ReadNumberField(lua, "guid")));
+		for (size_t k = 0; k < notices.size(); ++k)
 		{
-			lua->RawGetI(-1, i);
-			if (lua->IsTable(-1))
-			{
-				lua->PushString("guid");
-				lua->GetTable(-2);
-				const uint32_t guid = lua->IsNumber(-1) ? static_cast<uint32_t>(static_cast<int64_t>(lua->ToNumber(-1))) : 0;
-				lua->Pop(1);
-				for (size_t k = 0; k < notices.size(); ++k)
-				{
-					if (notices[k].guid != guid || values[k] < 0.0) continue;
-					lua->PushString("title");
-					lua->GetTable(-2);
-					const bool fun = lua->IsString(-1) && StartsWithIgnoreCase(lua->ToString(-1), notices[k].funTitle);
-					lua->Pop(1);
-					if (!fun) break;
-					lua->PushString("priority");
-					lua->PushNumber(values[k]);
-					lua->SetTable(-3);
-					++set;
-					SimLog::Write(SimLog::Level::Info, "UnderfundedNotices: %s (0x%08X) priority %.0f.", notices[k].name, guid, values[k]);
-					break;
-				}
-			}
-			lua->Pop(1);
+			if (notices[k].guid != guid || values[k] < 0.0) continue;
+			if (!HasFunTitle(lua, notices[k])) return false;
+			lua->PushString("priority");
+			lua->PushNumber(values[k]);
+			lua->SetTable(-3);
+			SimLog::Write(SimLog::Level::Info, "UnderfundedNotices: %s (0x%08X) priority %.0f.", notices[k].name, guid, values[k]);
+			return true;
 		}
-		lua->SetTop(top);
+		return false;
+	}
 
+	void LogResult(unsigned set)
+	{
 		if (set == 0)
 		{
 			SimLog::Write(SimLog::Level::Warning,
@@ -216,6 +211,38 @@ namespace
 			SimLog::Write(SimLog::Level::Info, "UnderfundedNotices: %u of %u FUN notices set (preset %s).",
 				set, static_cast<unsigned>(notices.size()), presetName.c_str());
 		}
+	}
+
+	void Apply(cISC4City* city)
+	{
+		cISC4AdvisorSystem* advisors = city ? city->GetAdvisorSystem() : nullptr;
+		cISCLua* lua = advisors ? advisors->GetScriptingContext() : nullptr;
+		if (!lua)
+		{
+			SimLog::Write(SimLog::Level::Warning, "UnderfundedNotices: no advisor scripting context: priorities not set.");
+			return;
+		}
+
+		const Priorities values = ResolvePriorities(lua);
+		const int32_t top = lua->GetTop();
+		lua->GetGlobal("advices");
+		if (!lua->IsTable(-1))
+		{
+			lua->SetTop(top);
+			SimLog::Write(SimLog::Level::Warning, "UnderfundedNotices: the advisor Lua has no advices table: priorities not set.");
+			return;
+		}
+
+		unsigned set = 0;
+		const int32_t count = static_cast<int32_t>(ReadNumberField(lua, "n"));
+		for (int32_t i = 1; i <= count; ++i)
+		{
+			lua->RawGetI(-1, i);
+			if (lua->IsTable(-1) && SetNoticePriority(lua, values)) ++set;
+			lua->Pop(1);
+		}
+		lua->SetTop(top);
+		LogResult(set);
 	}
 }
 

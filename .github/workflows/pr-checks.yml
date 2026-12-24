@@ -1,10 +1,10 @@
 name: PR checks
 
 # Checks every pull request into staging against AGENTS.md section 7: the AI disclosure and the adversarial review
-# are filled in, no tool attribution footer or AI co-author trailer is in the description or in the PR's own
-# commits, and no SC4 package file is committed. The PR text is read from the event file by a script, never put into
-# a shell command. master only receives staging (merged directly for releases) and Dependabot's action
-# updates, so it is not checked here.
+# are filled in, no tool attribution footer or AI co-author trailer is in the description (Claude Code's own footer
+# is allowed there) or in the PR's own commits, and no SC4 package file is committed. The PR text is read from the
+# event file by a script, never put into a shell command. master only receives staging (merged directly
+# for releases) and Dependabot's action updates, so it is not checked here.
 
 on:
   pull_request:

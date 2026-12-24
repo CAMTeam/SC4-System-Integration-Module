@@ -113,6 +113,9 @@ namespace {
     // Hook sites -- SimCity 4.exe 1.1.641 absolute addresses.
     // All confirmed via search_instructions cross-referencing in the Mac/Windows Ghidra session;
     // see docs/sc4-powerline-tool-re.md SS7 for the full evidence trail per address.
+    // Source, unless a comment says otherwise: Ghidra. Every byte or call target a patch replaces is checked at run
+    // time before writing. Confidence of every hook: probable (no differential test against the game); what was
+    // seen working in game is noted at each feature and at the end of the file.
     // ------------------------------------------------------------------
 
     // cSC4PowerPoleOccupant::InitConnectionPoints -- picks which attach-point table this pole uses.
@@ -163,6 +166,8 @@ namespace {
     constexpr uint32_t kOccupant_ConnectionPointTablePtr = 0xe4; // InitConnectionPoints writes here
     constexpr uint32_t kOccupant_ConnectionsBegin = 0xac;        // confirmed via DrawPowerlines (clean decompile)
     constexpr uint32_t kOccupant_ConnectionsEnd = 0xb0;
+    constexpr uint32_t kOccupant_Zoom = 0xc4;                    // zoom level read by DrawPowerlines (0x0064b859);
+                                                                 // SetPosition also writes here (docs, field table)
     constexpr uint32_t kOccupant_DirectionFlags = 0xb8;          // confirmed via CreatePowerPole
     constexpr uintptr_t kCardinalConnectionPoints = 0x00B0C0D8;
     constexpr uintptr_t kDiagonalConnectionPoints = 0x00B0C198;
@@ -945,91 +950,63 @@ namespace {
         return true;
     }
 
-    // Builds (or refreshes) this pole's customization from its current default exemplar. Property
-    // lookup includes cohort inheritance, so family-wide appearance defaults can live on a shared
-    // cohort while individual prop exemplars define only their local attachment geometry.
-    bool TryBuildOverride(cISCResExemplar* exemplar, PoleAttachOverride& out) {
-        if (exemplar == nullptr) {
-            return false;
-        }
-
-        const cISCPropertyHolder* const holder = exemplar->AsISCPropertyHolder();
+    // Attach points, wire width and sag. True if the exemplar defines any of them.
+    bool ReadWireShape(const cISCPropertyHolder* const holder, PoleAttachOverride& out) {
         bool any = false;
         for (uint32_t direction = 0; direction < 4; ++direction) {
-            if (TryReadAttachPointProperty(holder, kAttachPointProperties[direction], out.perDirection[direction])) {
-                any = true;
-            }
+            any |= TryReadAttachPointProperty(holder, kAttachPointProperties[direction], out.perDirection[direction]);
         }
+        const bool width = TryReadNonNegativeFloatProperty(holder, kPropWireWidthScale, out.defaultWidthScale);
+        const bool widths = TryReadNonNegativeFloatArray(holder, kPropWireWidthScales, out.perWireWidthScales);
+        const bool sag = TryReadNonNegativeFloatProperty(holder, kPropWireSagScale, out.defaultSagScale);
+        const bool maximumSag = TryReadNonNegativeFloatProperty(holder, kPropWireMaximumSag, out.defaultMaximumSag);
+        const bool sags = TryReadNonNegativeFloatArray(holder, kPropWireSagScales, out.perWireSagScales);
+        const bool maximumSags = TryReadNonNegativeFloatArray(holder, kPropWireMaximumSags, out.perWireMaximumSags);
+        out.hasWidthCustomization |= width || widths;
+        out.hasSagCustomization |= sag || maximumSag || sags || maximumSags;
+        return any || width || widths || sag || maximumSag || sags || maximumSags;
+    }
 
-        if (TryReadNonNegativeFloatProperty(holder, kPropWireWidthScale, out.defaultWidthScale)) {
-            out.hasWidthCustomization = true;
-            any = true;
+    // Reads a texture ID. It is accepted only once the FSH resource is proven to exist and the ID is registered with
+    // the engine's texture registry -- otherwise Draw() would null-deref on the unknown ID (see
+    // EnsurePoleTextureRegistered). Failure falls back to vanilla.
+    bool TryReadTexture(const cISCPropertyHolder* const holder, const uint32_t propertyId, const char* const use,
+                        const uint32_t vanillaId, uint32_t& textureId, bool& hasTexture) {
+        if (!TryReadUint32Property(holder, propertyId, textureId)) {
+            return false;
         }
-        if (TryReadNonNegativeFloatArray(holder, kPropWireWidthScales, out.perWireWidthScales)) {
-            out.hasWidthCustomization = true;
-            any = true;
+        if (!EnsurePoleTextureRegistered(textureId, use)) {
+            textureId = vanillaId;
+            return false;
         }
-        if (TryReadNonNegativeFloatProperty(holder, kPropWireSagScale, out.defaultSagScale)) {
-            out.hasSagCustomization = true;
-            any = true;
-        }
-        if (TryReadNonNegativeFloatProperty(holder, kPropWireMaximumSag, out.defaultMaximumSag)) {
-            out.hasSagCustomization = true;
-            any = true;
-        }
-        if (TryReadNonNegativeFloatArray(holder, kPropWireSagScales, out.perWireSagScales)) {
-            out.hasSagCustomization = true;
-            any = true;
-        }
-        if (TryReadNonNegativeFloatArray(holder, kPropWireMaximumSags, out.perWireMaximumSags)) {
-            out.hasSagCustomization = true;
-            any = true;
-        }
+        hasTexture = true;
+        return true;
+    }
 
+    // Foundation pad and every texture. True if the exemplar defines any of them.
+    bool ReadFoundationAndTextures(const cISCPropertyHolder* const holder, PoleAttachOverride& out) {
+        bool any = false;
         if (TryReadNonNegativeFloatProperty(holder, kPropFoundationHalfExtent, out.foundationHalfExtent)) {
             out.foundationHalfExtent = std::min(out.foundationHalfExtent, kMaxFoundationHalfExtent);
             out.hasFoundationHalfExtent = true;
             any = true;
         }
-        // Texture IDs are accepted only once the FSH resource is proven to exist and the ID is
-        // registered with the engine's texture registry -- otherwise Draw() would null-deref on
-        // the unknown ID (see EnsurePoleTextureRegistered). Failure falls back to vanilla.
-        if (TryReadUint32Property(holder, kPropFoundationFloorTextureId, out.foundationFloorTextureId)) {
-            if (EnsurePoleTextureRegistered(out.foundationFloorTextureId, "floor")) {
-                out.hasFloorTexture = true;
-                any = true;
-            } else {
-                out.foundationFloorTextureId = kVanillaFloorTextureId;
-            }
-        }
-        if (TryReadUint32Property(holder, kPropFoundationWallTextureId, out.foundationWallTextureId)) {
-            if (EnsurePoleTextureRegistered(out.foundationWallTextureId, "wall")) {
-                out.hasWallTexture = true;
-                any = true;
-            } else {
-                out.foundationWallTextureId = kVanillaWallTextureId;
-            }
-        }
-        if (TryReadUint32Property(holder, kPropWireTextureId, out.wireTextureId)) {
-            if (EnsurePoleTextureRegistered(out.wireTextureId, "wire strand")) {
-                out.hasWireTexture = true;
-                any = true;
-            } else {
-                out.wireTextureId = kVanillaWireStrandTextureId;
-            }
-        }
-        if (TryReadUint32Property(holder, kPropWireBuoyTextureId, out.wireBuoyTextureId)) {
-            if (EnsurePoleTextureRegistered(out.wireBuoyTextureId, "wire buoy")) {
-                out.hasBuoyTexture = true;
-                any = true;
-            } else {
-                out.wireBuoyTextureId = kVanillaWireBuoyTextureId;
-            }
-        }
-        if (TryReadBoolProperty(holder, kPropFoundationFollowSpan, out.foundationFollowSpan) &&
-            out.foundationFollowSpan) {
-            any = true;
-        }
+        any |= TryReadTexture(holder, kPropFoundationFloorTextureId, "floor", kVanillaFloorTextureId,
+                              out.foundationFloorTextureId, out.hasFloorTexture);
+        any |= TryReadTexture(holder, kPropFoundationWallTextureId, "wall", kVanillaWallTextureId,
+                              out.foundationWallTextureId, out.hasWallTexture);
+        any |= TryReadTexture(holder, kPropWireTextureId, "wire strand", kVanillaWireStrandTextureId,
+                              out.wireTextureId, out.hasWireTexture);
+        any |= TryReadTexture(holder, kPropWireBuoyTextureId, "wire buoy", kVanillaWireBuoyTextureId,
+                              out.wireBuoyTextureId, out.hasBuoyTexture);
+        any |= TryReadBoolProperty(holder, kPropFoundationFollowSpan, out.foundationFollowSpan) &&
+               out.foundationFollowSpan;
+        return any;
+    }
+
+    // Buoys of the spans over water. True if the exemplar defines their size or number.
+    bool ReadWaterBuoys(const cISCPropertyHolder* const holder, PoleAttachOverride& out) {
+        bool any = false;
         if (TryReadNonNegativeFloatProperty(holder, kPropWaterBuoySizeScale, out.waterBuoySizeScale)) {
             out.hasWaterBuoySize = true;
             any = true;
@@ -1040,20 +1017,40 @@ namespace {
             out.hasWaterBuoyCount = true;
             any = true;
         }
+        return any;
+    }
 
-        // Attach basis is only meaningful alongside custom attach points, so it deliberately does
-        // NOT set `any`: a pole that declares a basis but no attach points has nothing to rotate and
-        // stays fully vanilla. Stored normalized to [0, pi) to match ComputeSpanBearing's range.
+    // Attach basis, stored normalized to [0, pi) to match ComputeSpanBearing's range.
+    void ReadAttachBasis(const cISCPropertyHolder* const holder, PoleAttachOverride& out) {
         float basisDegrees = 0.0f;
-        if (TryReadFiniteFloatProperty(holder, kPropAttachBasisDegrees, basisDegrees)) {
-            constexpr float pi = 3.14159265358979323846f;
-            float basisRadians = std::fmod(basisDegrees * (pi / 180.0f), pi);
-            if (basisRadians < 0.0f) {
-                basisRadians += pi;
-            }
-            out.attachBasisRadians = basisRadians;
-            out.hasAttachBasis = true;
+        if (!TryReadFiniteFloatProperty(holder, kPropAttachBasisDegrees, basisDegrees)) {
+            return;
         }
+        constexpr float pi = 3.14159265358979323846f;
+        float basisRadians = std::fmod(basisDegrees * (pi / 180.0f), pi);
+        if (basisRadians < 0.0f) {
+            basisRadians += pi;
+        }
+        out.attachBasisRadians = basisRadians;
+        out.hasAttachBasis = true;
+    }
+
+    // Builds (or refreshes) this pole's customization from its current default exemplar. Property
+    // lookup includes cohort inheritance, so family-wide appearance defaults can live on a shared
+    // cohort while individual prop exemplars define only their local attachment geometry.
+    bool TryBuildOverride(cISCResExemplar* exemplar, PoleAttachOverride& out) {
+        if (exemplar == nullptr) {
+            return false;
+        }
+
+        const cISCPropertyHolder* const holder = exemplar->AsISCPropertyHolder();
+        bool any = ReadWireShape(holder, out);
+        any |= ReadFoundationAndTextures(holder, out);
+        any |= ReadWaterBuoys(holder, out);
+        // Attach basis is only meaningful alongside custom attach points, so it deliberately does
+        // NOT count: a pole that declares a basis but no attach points has nothing to rotate and
+        // stays fully vanilla.
+        ReadAttachBasis(holder, out);
         return any;
     }
 
@@ -1364,7 +1361,7 @@ namespace {
     const float* __cdecl ResolveWireWidthPointer(void* occupant, const void* entry, const void* polyline) noexcept {
         const float* const vanillaWidths = *reinterpret_cast<float**>(kPowerLineWidthFactorsPtr);
         const uint32_t zoom = *reinterpret_cast<const uint32_t*>(
-            reinterpret_cast<const uint8_t*>(occupant) + 0xc4);
+            reinterpret_cast<const uint8_t*>(occupant) + kOccupant_Zoom);
         if (gOverrides.empty() || entry == nullptr || polyline == nullptr || zoom >= kPowerLineZoomCount) {
             return vanillaWidths + zoom;
         }
@@ -1622,6 +1619,25 @@ namespace {
     bool PoleFoundationYaw(void* occupant, float& outYaw);
     void RebuildFoundation(void* occupant, float halfExtent, float yaw);
 
+    // A new or changed connection can change the follow-span bearing (first connection appearing,
+    // or a second one confirming/breaking agreement) -- rebuild the pad on the spot instead of
+    // waiting for the next zoom change to re-run CreateFloor.
+    void RefreshFoundationAfterConnection(void* occupant) {
+        const auto selfOverride = gOverrides.find(occupant);
+        if (selfOverride == gOverrides.end() ||
+            (!selfOverride->second.foundationFollowSpan && !selfOverride->second.hasFoundationHalfExtent)) {
+            return;
+        }
+        const float halfExtent = selfOverride->second.hasFoundationHalfExtent
+                                     ? selfOverride->second.foundationHalfExtent
+                                     : kVanillaFoundationHalfExtent;
+        float yaw = 0.0f;
+        if (selfOverride->second.foundationFollowSpan) {
+            PoleFoundationYaw(occupant, yaw);
+        }
+        RebuildFoundation(occupant, halfExtent, yaw);
+    }
+
     // Rebuilds the complete regular-polyline list whenever either endpoint customizes attachment
     // geometry/count or sag. Width-only customization keeps vanilla geometry; the width is applied
     // at draw time. The active/render-owning side determines appearance when two pole
@@ -1688,21 +1704,7 @@ namespace {
         // Per-wire width, textures and buoy size need no registration: the DrawPowerlines hooks
         // resolve them from gOverrides while drawing (see ResolveWireWidthPointer).
 
-        // A new/changed connection can change the follow-span bearing (first connection appearing,
-        // or a second one confirming/breaking agreement) -- rebuild the pad on the spot instead of
-        // waiting for the next zoom change to re-run CreateFloor.
-        const auto selfOverride = gOverrides.find(occupant);
-        if (selfOverride != gOverrides.end() &&
-            (selfOverride->second.foundationFollowSpan || selfOverride->second.hasFoundationHalfExtent)) {
-            const float halfExtent = selfOverride->second.hasFoundationHalfExtent
-                                         ? selfOverride->second.foundationHalfExtent
-                                         : kVanillaFoundationHalfExtent;
-            float yaw = 0.0f;
-            if (selfOverride->second.foundationFollowSpan) {
-                PoleFoundationYaw(occupant, yaw);
-            }
-            RebuildFoundation(occupant, halfExtent, yaw);
-        }
+        RefreshFoundationAfterConnection(occupant);
     }
 
     // ------------------------------------------------------------------
@@ -3110,6 +3112,82 @@ namespace {
         }
     }
 
+    // Fills the 16 regular directions from the REG.* keys; returns how many are valid.
+    uint32_t ParseRegularKeys(const mINI::INIMap<std::string>& section, PoleStyle& style) {
+        uint32_t count = 0;
+        for (uint32_t mask = 0; mask < 16; ++mask) {
+            const std::string key(kRegularDirectionKeys[mask]);
+            if (!section.has(key)) {
+                continue;
+            }
+            uint32_t instanceId = 0;
+            if (!TryParseHexUInt32(section.get(key), instanceId)) {
+                LOG_WARN("PowerPoleCustomization: [PowerPoles.{}] {} has invalid hexadecimal "
+                         "instance ID \"{}\"; ignoring it.", style.name, key, section.get(key));
+                continue;
+            }
+            style.instanceByDirectionMask[mask] = instanceId;
+            style.hasMask[mask] = true;
+            ++count;
+        }
+        return count;
+    }
+
+    void WarnUnknownRegularKeys(const mINI::INIMap<std::string>& section, const std::string& styleName) {
+        for (const auto& entry : section) {
+            const std::string& key = entry.first;
+            if (key.starts_with("0x")) {
+                LOG_WARN("PowerPoleCustomization: [PowerPoles.{}] legacy mask key {} is unsupported; "
+                         "use a named REG.* key.", styleName, key);
+            } else if (key.starts_with("reg.") &&
+                       std::ranges::find(kRegularDirectionKeys, key) == kRegularDirectionKeys.end()) {
+                LOG_WARN("PowerPoleCustomization: [PowerPoles.{}] unknown or non-canonical regular "
+                         "direction key {}; ignoring it.", styleName, key);
+            }
+        }
+    }
+
+    // [PowerPoles.FAR] is not a cyclable style: it's the style-independent FAR fallback.
+    // Only its FAR headings are read, and it never enters gStyles.
+    void LoadFarDefaultSection(const mINI::INIMap<std::string>& section, const std::string& sectionLabel) {
+        const uint32_t farCount = ParseFarHeadingKeys(section, gFarDefaultStyle, sectionLabel);
+        WarnUnknownFarKeys(section, sectionLabel);
+        if (farCount > 0) {
+            gHasFarDefault = true;
+            LOG_INFO("PowerPoleCustomization: loaded [PowerPoles.FAR] default ({} of {} FAR "
+                     "headings defined).", farCount, kFarHeadingCount);
+        } else {
+            LOG_WARN("PowerPoleCustomization: [PowerPoles.FAR] defines no valid FAR headings; "
+                     "ignoring the section.");
+        }
+    }
+
+    // Reads one [PowerPoles.<name>] section and appends it to gStyles if it defines anything.
+    void LoadStyleSection(const mINI::INIMap<std::string>& section, const std::string& styleName) {
+        PoleStyle style;
+        style.name = styleName;
+        const uint32_t definedCount = ParseRegularKeys(section, style);
+        const uint32_t farCount = ParseFarHeadingKeys(section, style, style.name);
+        WarnUnknownRegularKeys(section, style.name);
+        WarnUnknownFarKeys(section, style.name);
+        if (section.has("InterPoleDistance")) {
+            const uint32_t d = std::clamp(ParseUInt32(section.get("InterPoleDistance"), 0u), 1u, kMaxInterPoleDistance);
+            style.maxCellsBetweenPoles = d;
+            style.hasMaxCells = true;
+        }
+
+        if (definedCount == 0 && farCount == 0 && !style.hasMaxCells) {
+            LOG_WARN("PowerPoleCustomization: [PowerPoles.{}] defines no valid REG.*/FAR.* keys or "
+                     "InterPoleDistance; skipping.", style.name);
+            return;
+        }
+        LOG_INFO("PowerPoleCustomization: loaded pole style \"{}\" ({} of 16 direction masks, {} of {} "
+                 "FAR headings defined; rest fall back; InterPoleDistance={}).", style.name, definedCount,
+                 farCount, kFarHeadingCount,
+                 style.hasMaxCells ? std::to_string(style.maxCellsBetweenPoles) : std::string("vanilla"));
+        gStyles.push_back(std::move(style));
+    }
+
     void LoadPoleStyles(const mINI::INIStructure& ini) {
         gStyles.clear();
         gFarDefaultStyle = PoleStyle{};
@@ -3121,73 +3199,12 @@ namespace {
             if (lowerName.size() <= kPrefix.size() || lowerName.compare(0, kPrefix.size(), kPrefix) != 0) {
                 continue;
             }
-
             const std::string styleName = sectionName.substr(kPrefix.size());
-
-            // [PowerPoles.FAR] is not a cyclable style: it's the style-independent FAR fallback.
-            // Parse only its FAR headings and never push it into gStyles.
             if (lowerName == "powerpoles.far") {
-                const uint32_t farCount = ParseFarHeadingKeys(section, gFarDefaultStyle, styleName);
-                WarnUnknownFarKeys(section, styleName);
-                if (farCount > 0) {
-                    gHasFarDefault = true;
-                    LOG_INFO("PowerPoleCustomization: loaded [PowerPoles.FAR] default ({} of {} FAR "
-                             "headings defined).", farCount, kFarHeadingCount);
-                } else {
-                    LOG_WARN("PowerPoleCustomization: [PowerPoles.FAR] defines no valid FAR headings; "
-                             "ignoring the section.");
-                }
-                continue;
+                LoadFarDefaultSection(section, styleName);
+            } else {
+                LoadStyleSection(section, styleName);
             }
-
-            PoleStyle style;
-            style.name = styleName;
-            uint32_t definedCount = 0;
-            for (uint32_t mask = 0; mask < 16; ++mask) {
-                const std::string key(kRegularDirectionKeys[mask]);
-                if (section.has(key)) {
-                    uint32_t instanceId = 0;
-                    if (!TryParseHexUInt32(section.get(key), instanceId)) {
-                        LOG_WARN("PowerPoleCustomization: [PowerPoles.{}] {} has invalid hexadecimal "
-                                 "instance ID \"{}\"; ignoring it.", style.name, key, section.get(key));
-                        continue;
-                    }
-                    style.instanceByDirectionMask[mask] = instanceId;
-                    style.hasMask[mask] = true;
-                    ++definedCount;
-                }
-            }
-
-            const uint32_t farCount = ParseFarHeadingKeys(section, style, style.name);
-
-            for (const auto& entry : section) {
-                const std::string& key = entry.first;
-                if (key.starts_with("0x")) {
-                    LOG_WARN("PowerPoleCustomization: [PowerPoles.{}] legacy mask key {} is unsupported; "
-                             "use a named REG.* key.", style.name, key);
-                } else if (key.starts_with("reg.") &&
-                           std::ranges::find(kRegularDirectionKeys, key) == kRegularDirectionKeys.end()) {
-                    LOG_WARN("PowerPoleCustomization: [PowerPoles.{}] unknown or non-canonical regular "
-                             "direction key {}; ignoring it.", style.name, key);
-                }
-            }
-            WarnUnknownFarKeys(section, style.name);
-            if (section.has("InterPoleDistance")) {
-                const uint32_t d = std::clamp(ParseUInt32(section.get("InterPoleDistance"), 0u), 1u, kMaxInterPoleDistance);
-                style.maxCellsBetweenPoles = d;
-                style.hasMaxCells = true;
-            }
-
-            if (definedCount == 0 && farCount == 0 && !style.hasMaxCells) {
-                LOG_WARN("PowerPoleCustomization: [PowerPoles.{}] defines no valid REG.*/FAR.* keys or "
-                         "InterPoleDistance; skipping.", style.name);
-                continue;
-            }
-            LOG_INFO("PowerPoleCustomization: loaded pole style \"{}\" ({} of 16 direction masks, {} of {} "
-                     "FAR headings defined; rest fall back; InterPoleDistance={}).", style.name, definedCount,
-                     farCount, kFarHeadingCount,
-                     style.hasMaxCells ? std::to_string(style.maxCellsBetweenPoles) : std::string("vanilla"));
-            gStyles.push_back(std::move(style));
         }
     }
 
@@ -3326,9 +3343,110 @@ namespace {
         });
     }
 
-    // Merges the exemplar styles into gStyles / gFarDefaultStyle, which hold the SC4SIM.ini ones.
+    // The pole-style exemplars of the list, once each, by Order and then instance.
+    std::vector<ExemplarStyle> ReadExemplarStyles(cIGZPersistResourceManager* resourceManager,
+                                                  cIGZPersistResourceKeyList* keys) {
+        std::vector<ExemplarStyle> found;
+        std::vector<uint32_t> seenInstances;
+        for (uint32_t i = 0; i < keys->Size(); ++i) {
+            const cGZPersistResourceKey& key = keys->GetKey(i);
+            if (std::ranges::find(seenInstances, key.instance) != seenInstances.end()) {
+                continue; // the same key from several plugins: GetResource returns the winning one
+            }
+            seenInstances.push_back(key.instance);
+            ExemplarStyle entry;
+            if (ReadStyleExemplar(resourceManager, key, entry)) {
+                found.push_back(std::move(entry));
+            }
+        }
+        std::ranges::sort(found, [](const ExemplarStyle& a, const ExemplarStyle& b) {
+            return a.order != b.order ? a.order < b.order : a.instance < b.instance;
+        });
+        return found;
+    }
+
+    // Copies the FAR headings `from` defines over those of `to`. True if there was any.
+    bool CopyFarHeadings(const PoleStyle& from, PoleStyle& to) {
+        bool any = false;
+        for (uint32_t i = 0; i < kFarHeadingCount; ++i) {
+            if (from.hasFarHeading[i]) {
+                to.farInstanceByHeading[i] = from.farInstanceByHeading[i];
+                to.hasFarHeading[i] = true;
+                any = true;
+            }
+        }
+        return any;
+    }
+
+    // FAR default: exemplar defaults first (later Order wins per heading), then the ini keys.
+    void MergeFarDefault(const std::vector<ExemplarStyle>& found) {
+        PoleStyle farDefault;
+        bool hasFarDefault = false;
+        for (const ExemplarStyle& entry : found) {
+            if (!entry.farDefault) {
+                continue;
+            }
+            hasFarDefault |= CopyFarHeadings(entry.style, farDefault);
+            LOG_INFO("PowerPoleCustomization: FAR default from exemplar 0x{:08X} ({} of {} FAR headings).",
+                     entry.instance, CountTrue(entry.style.hasFarHeading), kFarHeadingCount);
+        }
+        if (gHasFarDefault) {
+            hasFarDefault |= CopyFarHeadings(gFarDefaultStyle, farDefault);
+        }
+        gFarDefaultStyle = farDefault;
+        gHasFarDefault = hasFarDefault;
+    }
+
+    // Whether an exemplar style defines anything; logs the style, or why it is skipped.
+    bool AcceptExemplarStyle(const ExemplarStyle& entry) {
+        const uint32_t regularCount = CountTrue(entry.style.hasMask);
+        const uint32_t farCount = CountTrue(entry.style.hasFarHeading);
+        if (regularCount == 0 && farCount == 0 && !entry.style.hasMaxCells) {
+            LOG_WARN("PowerPoleCustomization: pole style exemplar 0x{:08X} (\"{}\") defines no pole, FAR pole "
+                     "or inter-pole distance; skipping it.", entry.instance, entry.style.name);
+            return false;
+        }
+        LOG_INFO("PowerPoleCustomization: loaded pole style \"{}\" from exemplar 0x{:08X} ({} of 16 direction "
+                 "masks, {} of {} FAR headings; InterPoleDistance={}).", entry.style.name, entry.instance,
+                 regularCount, farCount, kFarHeadingCount,
+                 entry.style.hasMaxCells ? std::to_string(entry.style.maxCellsBetweenPoles) : std::string("vanilla"));
+        return true;
+    }
+
     // Final Tab order: exemplar styles (by Order, then instance), each replaced in place by an ini
-    // style of the same name, then the remaining ini styles in ini order.
+    // style of the same name, then the remaining ini styles in ini order. Returns how many come from exemplars.
+    uint32_t MergeStyles(std::vector<ExemplarStyle>& found) {
+        std::vector<PoleStyle> iniStyles = std::move(gStyles);
+        std::vector<bool> iniUsed(iniStyles.size(), false);
+        std::vector<PoleStyle> merged;
+        uint32_t fromExemplars = 0;
+        for (ExemplarStyle& entry : found) {
+            if (entry.farDefault) {
+                continue;
+            }
+            const auto iniMatch = std::ranges::find_if(iniStyles, [&entry](const PoleStyle& s) {
+                return SameStyleName(s.name, entry.style.name);
+            });
+            if (iniMatch != iniStyles.end()) {
+                iniUsed[static_cast<size_t>(iniMatch - iniStyles.begin())] = true;
+                LOG_INFO("PowerPoleCustomization: pole style \"{}\" (exemplar 0x{:08X}) is replaced by the "
+                         "[PowerPoles.{}] section of SC4SIM.ini.", entry.style.name, entry.instance, iniMatch->name);
+                merged.push_back(*iniMatch);
+            } else if (AcceptExemplarStyle(entry)) {
+                merged.push_back(std::move(entry.style));
+                ++fromExemplars;
+            }
+        }
+        for (size_t i = 0; i < iniStyles.size(); ++i) {
+            if (!iniUsed[i]) {
+                merged.push_back(std::move(iniStyles[i]));
+            }
+        }
+        gStyles = std::move(merged);
+        return fromExemplars;
+    }
+
+    // Merges the exemplar styles into gStyles / gFarDefaultStyle, which hold the SC4SIM.ini ones.
     void LoadExemplarPoleStylesOnce() {
         if (gExemplarStylesLoaded || !gSettings.enabled) {
             return;
@@ -3347,90 +3465,9 @@ namespace {
             return;
         }
 
-        std::vector<ExemplarStyle> found;
-        std::vector<uint32_t> seenInstances;
-        for (uint32_t i = 0; i < keys->Size(); ++i) {
-            const cGZPersistResourceKey& key = keys->GetKey(i);
-            if (std::ranges::find(seenInstances, key.instance) != seenInstances.end()) {
-                continue; // the same key from several plugins: GetResource returns the winning one
-            }
-            seenInstances.push_back(key.instance);
-            ExemplarStyle entry;
-            if (ReadStyleExemplar(resourceManager, key, entry)) {
-                found.push_back(std::move(entry));
-            }
-        }
-        std::ranges::sort(found, [](const ExemplarStyle& a, const ExemplarStyle& b) {
-            return a.order != b.order ? a.order < b.order : a.instance < b.instance;
-        });
-
-        // FAR default: exemplar defaults first (later Order wins per heading), then the ini keys.
-        PoleStyle farDefault;
-        bool hasFarDefault = false;
-        for (const ExemplarStyle& entry : found) {
-            if (!entry.farDefault) {
-                continue;
-            }
-            for (uint32_t i = 0; i < kFarHeadingCount; ++i) {
-                if (entry.style.hasFarHeading[i]) {
-                    farDefault.farInstanceByHeading[i] = entry.style.farInstanceByHeading[i];
-                    farDefault.hasFarHeading[i] = true;
-                    hasFarDefault = true;
-                }
-            }
-            LOG_INFO("PowerPoleCustomization: FAR default from exemplar 0x{:08X} ({} of {} FAR headings).",
-                     entry.instance, CountTrue(entry.style.hasFarHeading), kFarHeadingCount);
-        }
-        if (gHasFarDefault) {
-            for (uint32_t i = 0; i < kFarHeadingCount; ++i) {
-                if (gFarDefaultStyle.hasFarHeading[i]) {
-                    farDefault.farInstanceByHeading[i] = gFarDefaultStyle.farInstanceByHeading[i];
-                    farDefault.hasFarHeading[i] = true;
-                    hasFarDefault = true;
-                }
-            }
-        }
-        gFarDefaultStyle = farDefault;
-        gHasFarDefault = hasFarDefault;
-
-        std::vector<PoleStyle> iniStyles = std::move(gStyles);
-        std::vector<bool> iniUsed(iniStyles.size(), false);
-        std::vector<PoleStyle> merged;
-        uint32_t fromExemplars = 0;
-        for (ExemplarStyle& entry : found) {
-            if (entry.farDefault) {
-                continue;
-            }
-            const auto iniMatch = std::ranges::find_if(iniStyles, [&entry](const PoleStyle& s) {
-                return SameStyleName(s.name, entry.style.name);
-            });
-            if (iniMatch != iniStyles.end()) {
-                iniUsed[static_cast<size_t>(iniMatch - iniStyles.begin())] = true;
-                LOG_INFO("PowerPoleCustomization: pole style \"{}\" (exemplar 0x{:08X}) is replaced by the "
-                         "[PowerPoles.{}] section of SC4SIM.ini.", entry.style.name, entry.instance, iniMatch->name);
-                merged.push_back(*iniMatch);
-                continue;
-            }
-            const uint32_t regularCount = CountTrue(entry.style.hasMask);
-            const uint32_t farCount = CountTrue(entry.style.hasFarHeading);
-            if (regularCount == 0 && farCount == 0 && !entry.style.hasMaxCells) {
-                LOG_WARN("PowerPoleCustomization: pole style exemplar 0x{:08X} (\"{}\") defines no pole, FAR pole "
-                         "or inter-pole distance; skipping it.", entry.instance, entry.style.name);
-                continue;
-            }
-            LOG_INFO("PowerPoleCustomization: loaded pole style \"{}\" from exemplar 0x{:08X} ({} of 16 direction "
-                     "masks, {} of {} FAR headings; InterPoleDistance={}).", entry.style.name, entry.instance,
-                     regularCount, farCount, kFarHeadingCount,
-                     entry.style.hasMaxCells ? std::to_string(entry.style.maxCellsBetweenPoles) : std::string("vanilla"));
-            merged.push_back(std::move(entry.style));
-            ++fromExemplars;
-        }
-        for (size_t i = 0; i < iniStyles.size(); ++i) {
-            if (!iniUsed[i]) {
-                merged.push_back(std::move(iniStyles[i]));
-            }
-        }
-        gStyles = std::move(merged);
+        std::vector<ExemplarStyle> found = ReadExemplarStyles(resourceManager, keys);
+        MergeFarDefault(found);
+        const uint32_t fromExemplars = MergeStyles(found);
         if (gActiveStyleIndex > gStyles.size()) {
             gActiveStyleIndex = 0;
         }
@@ -3543,7 +3580,7 @@ private:
 // SC4SIM: the former PowerPoleCustomizationDirector, driven by the SC4SIM director (one director per DLL).
 class PowerPoleModule final {
 public:
-    bool PostAppInit(cIGZMessageTarget2* target) {
+    bool PostAppInit(cIGZMessageTarget2* /*target*/) {
         const uint16_t version = VersionDetection::GetInstance().GetGameVersion();
         if (version != kSupportedGameVersion) {
             LOG_WARN("PowerPoleCustomization: game version {} unsupported (addresses target {}); not patching.",
@@ -3557,218 +3594,37 @@ public:
             return true;
         }
 
-        size_t installed = 0;
-        size_t total = 0;
-        const auto commit = [&installed, &total](PatchGroup& group) {
-            total += group.Total();
-            const bool ok = group.Commit();
-            installed += group.Installed();
-            return ok;
-        };
-
-        // The connection-point table repair is a crash guard, not a feature: it is installed even when the module
-        // is disabled, because pole exemplars whose instance bits 8-11 are not 1-4 (the FAR poles, any custom pole)
-        // leave the table null and the game reads it without a check. With the module disabled the hook only
-        // repairs the table (InitConnectionPointsHook drops every override when gSettings.enabled is false).
-        // Each site guards its own path, so they are not a group: every site that installs helps.
-        constexpr std::array<const char*, 3> kInitNames = {
-            "InitConnectionPoints@Init", "InitConnectionPoints@SetDefaultExemplar", "InitConnectionPoints@Read"};
-        constexpr std::array<uintptr_t, 3> kInitSites = {
-            kInitConnectionPoints_CallSite_Init, kInitConnectionPoints_CallSite_SetDefaultExemplar,
-            kInitConnectionPoints_CallSite_Read};
-        for (size_t i = 0; i < kInitSites.size(); ++i) {
-            ++total;
-            installed += InstallCallSitePatch(initConnectionPointsPatches_[i], kInitNames[i], kInitSites[i],
-                                              kInitConnectionPoints, &InitConnectionPointsHook) ? 1 : 0;
-        }
-
+        InstallConnectionTableGuard();
         if (!gSettings.enabled) {
             LOG_INFO("PowerPoleCustomization: disabled via ini; only the connection-point table guard is installed "
-                     "({} of 3 sites).", installed);
+                     "({} of 3 sites).", installed_);
             return true;
         }
 
-        PatchGroup modelGroup("model quarter-turn");
-        modelGroup.Add(InstallCallSitePatch(modelInstanceIdPatch_, "GetModelInstanceID@LoadModel",
-                                            kGetModelInstanceID_CallSite_LoadModel, kGetModelInstanceID,
-                                            &GetModelInstanceIDHook), modelInstanceIdPatch_);
-        commit(modelGroup);
-
-        // Everything that reads gOverrides needs the destructor hook: the engine recycles pole
-        // addresses from a fixed pool, so without it a new pole could inherit a dead pole's override.
-        PatchGroup lifetimeGroup("pole lifetime (destructor)");
-        lifetimeGroup.Add(InstallCallSitePatch(destructorPatch_, "Destructor@DeletingDtor",
-                                               kDestructor_CallSite_DeletingDtor, kDestructor, &DestructorHook),
-                          destructorPatch_);
-        gOverridesAllowed = commit(lifetimeGroup);
-        if (!gOverridesAllowed) {
-            LOG_ERROR("PowerPoleCustomization: without the destructor hook no pole customization is applied "
-                      "(attach points, wire appearance, foundation pads).");
-        } else {
-            PatchGroup connectionGroup("custom wires (AddConnection/UpdateConnection)");
-            for (size_t i = 0; i < kAddConnectionCallSites.size(); ++i) {
-                connectionGroup.Add(InstallCallSitePatch(addConnectionPatches_[i], "AddConnection@PlacePoles",
-                                                         kAddConnectionCallSites[i], kAddConnection,
-                                                         &AddConnectionHook), addConnectionPatches_[i]);
-            }
-            for (size_t i = 0; i < kUpdateConnectionCallSites.size(); ++i) {
-                connectionGroup.Add(InstallCallSitePatch(updateConnectionPatches_[i],
-                                                         "UpdateConnection@SetDefaultExemplar",
-                                                         kUpdateConnectionCallSites[i], kUpdateConnection,
-                                                         &UpdateConnectionHook), updateConnectionPatches_[i]);
-            }
-            commit(connectionGroup);
-
-            // Each draw-time lookup patches one site and resolves its value by itself.
-            PatchGroup widthGroup("per-wire width");
-            widthGroup.Add(wireWidthLookupPatch_.Install(), wireWidthLookupPatch_);
-            commit(widthGroup);
-            PatchGroup strandGroup("wire strand texture");
-            strandGroup.Add(wireStrandTexturePatch_.Install(kWireStrandTextureSite, kVanillaWireStrandTextureId,
-                                                            &WireStrandTextureHook, "WireStrandTexture",
-                                                            kMovEsiOpcode), wireStrandTexturePatch_);
-            commit(strandGroup);
-            PatchGroup buoyTextureGroup("wire buoy texture");
-            buoyTextureGroup.Add(wireBuoyTexturePatch_.Install(kWireBuoyTextureSite, kVanillaWireBuoyTextureId,
-                                                               &WireBuoyTextureHook, "WireBuoyTexture",
-                                                               kMovEsiOpcode), wireBuoyTexturePatch_);
-            commit(buoyTextureGroup);
-            PatchGroup buoySizeGroup("water buoy size");
-            buoySizeGroup.Add(waterBallSizePatch_.Install(kWaterBallSizeSite,
-                                  {0xa1, 0x98, 0x67, 0xb4, 0x00, 0xd9, 0x04, 0x90, 0x8d, 0x04, 0x90},
-                                  &WaterBallSizeHook, "WaterBallSize"), waterBallSizePatch_);
-            commit(buoySizeGroup);
-
-            // The three CreateFloor callers rebuild the same pad: all of them, or the pad reverts on some paths.
-            PatchGroup floorGroup("foundation pad (CreateFloor)");
-            floorGroup.Add(InstallCallSitePatch(createFloorPatches_[0], "CreateFloor@SetPosition",
-                                                kCreateFloor_CallSite_SetPosition, kCreateFloor, &CreateFloorHook),
-                           createFloorPatches_[0]);
-            floorGroup.Add(InstallCallSitePatch(createFloorPatches_[1], "CreateFloor@Draw",
-                                                kCreateFloor_CallSite_Draw, kCreateFloor, &CreateFloorHook),
-                           createFloorPatches_[1]);
-            floorGroup.Add(InstallCallSitePatch(createFloorPatches_[2], "CreateFloor@ChangeZoomLevel",
-                                                kCreateFloor_CallSite_ChangeZoomLevel, kCreateFloor,
-                                                &CreateFloorHook), createFloorPatches_[2]);
-            const bool floorInstalled = commit(floorGroup);
-
-            // Both sites of one texture feed the same bucket walk (index and compare): never one of them alone.
-            PatchGroup floorTextureGroup("foundation floor texture");
-            floorTextureGroup.Add(floorTextureHashPatch1_.Install(kFloorTextureHashSite1, kVanillaFloorTextureId,
-                                                                  &FloorTextureHashHook, "FloorTextureHash@1"),
-                                  floorTextureHashPatch1_);
-            floorTextureGroup.Add(floorTextureHashPatch2_.Install(kFloorTextureHashSite2, kVanillaFloorTextureId,
-                                                                  &FloorTextureHashHook, "FloorTextureHash@2"),
-                                  floorTextureHashPatch2_);
-            commit(floorTextureGroup);
-            PatchGroup wallTextureGroup("foundation wall texture");
-            wallTextureGroup.Add(wallTextureHashPatch1_.Install(kWallTextureHashSite1, kVanillaWallTextureId,
-                                                                &WallTextureHashHook, "WallTextureHash@1"),
-                                 wallTextureHashPatch1_);
-            wallTextureGroup.Add(wallTextureHashPatch2_.Install(kWallTextureHashSite2, kVanillaWallTextureId,
-                                                                &WallTextureHashHook, "WallTextureHash@2"),
-                                 wallTextureHashPatch2_);
-            commit(wallTextureGroup);
-
+        InstallModelHook();
+        if (InstallLifetimeHook()) {
+            InstallConnectionHooks();
+            InstallDrawHooks();
+            const bool padsInstalled = InstallFoundationPadHooks();
+            InstallPadTextureHooks();
             // Re-aligns follow-span pads when a connection goes away; only meaningful with the pad hooks.
-            if (floorInstalled) {
-                PatchGroup removeGroup("follow-span pad on RemoveConnection");
-                for (size_t i = 0; i < kRemoveConnectionCallSites.size(); ++i) {
-                    removeGroup.Add(InstallCallSitePatch(removeConnectionPatches_[i], "RemoveConnection",
-                                                         kRemoveConnectionCallSites[i], kRemoveConnection,
-                                                         &RemoveConnectionHook), removeConnectionPatches_[i]);
-                }
-                commit(removeGroup);
+            if (padsInstalled) {
+                InstallRemoveConnectionHooks();
             }
         }
-
-        PatchGroup styleGroup("pole styles (CreatePowerPole lookups)");
-        styleGroup.Add(poleStyleLookupPatch1_.Install(kPoleStyleLookupSite1,
-                           {0x8b, 0x04, 0xbd, 0xb0, 0x67, 0xb4, 0x00}, &PoleStyleLookupHook, "PoleStyleLookup@1"),
-                       poleStyleLookupPatch1_);
-        styleGroup.Add(poleStyleLookupPatch2_.Install(kPoleStyleLookupSite2,
-                           {0x8b, 0x04, 0xbd, 0xb0, 0x67, 0xb4, 0x00}, &PoleStyleLookupHook, "PoleStyleLookup@2"),
-                       poleStyleLookupPatch2_);
-        const bool stylesInstalled = commit(styleGroup);
-
-        PatchGroup spacingGroup("pole spacing (DeterminePolePositions)");
-        for (size_t i = 0; i < kDeterminePolePositionsCallSites.size(); ++i) {
-            spacingGroup.Add(InstallCallSitePatch(determinePolePositionsPatches_[i], "DeterminePolePositions",
-                                                  kDeterminePolePositionsCallSites[i], kDeterminePolePositions,
-                                                  &DeterminePolePositionsHook), determinePolePositionsPatches_[i]);
-        }
-        const bool spacingInstalled = commit(spacingGroup);
-
-        // FAR drag (docs SS17): a vtable-slot swap, valid only together with the spacing scope above.
-        bool farInstalled = false;
-        if (spacingInstalled) {
-            PatchGroup farGroup("FAR drag");
-            farGroup.Add(farDrawNetworkLinePatch_.Install(kPowerToolDrawNetworkLineSlot, kDrawNetworkLine,
-                                                          &FarDrawNetworkLineHook, "FarDrawNetworkLine"),
-                         farDrawNetworkLinePatch_);
-            farInstalled = commit(farGroup);
-        }
-
-        PatchGroup keepWiresGroup("keepwires");
-        keepWiresGroup.Add(keepWiresPatch_.Install(kUpdateOnZoneChange, {0x83, 0xec, 0x68, 0x8b, 0x44, 0x24, 0x7c},
-                                                   &KeepWiresOnZoneChangeHook, "KeepWiresOnZoneChange"),
-                           keepWiresPatch_);
-        commit(keepWiresGroup);
-
-        // SC4SIM: power lines across zones -- the two hooked callers and the zoned branch they arm.
-        PatchGroup zonesGroup("power lines across zones");
-        zonesGroup.Add(cellZonedBranchPatch_.Install(kCellZonedBranch,
-                           {0xc7, 0x44, 0x24, 0x14, 0x01, 0x00, 0x00, 0x00, 0xe9, 0xb7, 0x00, 0x00, 0x00},
-                           &CellZonedBranchHook, "CellIsOKForPlacement zoned branch", kJmpRel32),
-                       cellZonedBranchPatch_);
-        for (size_t i = 0; i < kCellIsOKForPlacementCallSites.size(); ++i) {
-            zonesGroup.Add(InstallCallSitePatch(cellIsOKForPlacementPatches_[i], "CellIsOKForPlacement",
-                                                kCellIsOKForPlacementCallSites[i], kCellIsOKForPlacement,
-                                                &CellIsOKForPlacementHook), cellIsOKForPlacementPatches_[i]);
-        }
-        commit(zonesGroup);
-
-        // SC4SIM: dezoning under new poles -- recorded by PlacePoles, applied when the drag ends.
-        PatchGroup dezoneGroup("dezone under new poles");
-        for (size_t i = 0; i < kPlacePolesCallSites.size(); ++i) {
-            dezoneGroup.Add(InstallCallSitePatch(placePolesPatches_[i], "PlacePoles", kPlacePolesCallSites[i],
-                                                 kPlacePoles, &PlacePolesHook), placePolesPatches_[i]);
-        }
-        dezoneGroup.Add(onMouseDownLPatch_.Install(kOnMouseDownLSlot, kOnMouseDownL, &OnMouseDownLHook,
-                                                   "OnMouseDownL@NetworkToolInputControl"), onMouseDownLPatch_);
-        dezoneGroup.Add(onMouseUpLPatch_.Install(kOnMouseUpLSlot, kOnMouseUpL, &OnMouseUpLHook,
-                                                 "OnMouseUpL@NetworkToolInputControl"), onMouseUpLPatch_);
-        commit(dezoneGroup);
-
-        // Tab / Shift-Tab pole-style switch: useless without the style lookups.
-        bool keyHookInstalled = false;
-        if (stylesInstalled) {
-            PatchGroup keyGroup("Tab style switch");
-            keyGroup.Add(onKeyDownPatch_.Install(kOnKeyDownSlot, kOnKeyDown, &OnKeyDownHook,
-                                                 "OnKeyDown@NetworkToolInputControl"), onKeyDownPatch_);
-            keyHookInstalled = commit(keyGroup);
-        }
+        const bool stylesInstalled = InstallStyleHooks();
+        // FAR drag is valid only together with the spacing scope, and the Tab switch only with the style lookups.
+        const bool farInstalled = InstallSpacingHooks() && InstallFarDragHook();
+        InstallKeepWiresHook();
+        InstallCrossZonesHooks();
+        InstallDezoneHooks();
+        const bool keyHookInstalled = stylesInstalled && InstallStyleKeyHook();
         styleUiValidated_ = keyHookInstalled && farInstalled;
+        LOG_INFO("PowerPoleCustomization: installed {} of {} patches.", installed_, total_);
 
-        LOG_INFO("PowerPoleCustomization: installed {} of {} patches.", installed, total);
-
-        // SC4SIM: the SC4SIM director subscribes once to PostCityInit, PreCityShutdown and to the
-        // cheat-code notifications for all its modules and forwards them to DoMessage.
-        (void)target;
-
-        const cISC4AppPtr app;
-        if (app) {
-            if (auto* const cheats = app->GetCheatCodeManager()) {
-                if (cheats->RegisterCheatCode(kCheatKeepWires, cRZBaseString("keepwires"))) {
-                    cheatManager_ = cheats;
-                    LOG_INFO("PowerPoleCustomization: cheat code registered (keepwires) -- toggles "
-                             "suppression of power-line rerouting on zone changes.");
-                } else {
-                    LOG_WARN("PowerPoleCustomization: failed to register cheat code keepwires.");
-                }
-            }
-        }
-
+        // The SC4SIM director subscribes once to PostCityInit, PreCityShutdown and to the cheat-code
+        // notifications for all its modules and forwards them to DoMessage.
+        RegisterCheat();
         if (!styleUiValidated_) {
             LOG_INFO("PowerPoleCustomization: power-tool vtables not confirmed on this binary; Tab style switching inactive.");
         }
@@ -3836,6 +3692,228 @@ public:
     }
 
 private:
+    // Installs a group of patches or none of it, and counts them for the log.
+    bool Commit(PatchGroup& group) {
+        total_ += group.Total();
+        const bool ok = group.Commit();
+        installed_ += group.Installed();
+        return ok;
+    }
+
+    // The connection-point table repair is a crash guard, not a feature: it is installed even when the module
+    // is disabled, because pole exemplars whose instance bits 8-11 are not 1-4 (the FAR poles, any custom pole)
+    // leave the table null and the game reads it without a check. With the module disabled the hook only
+    // repairs the table (InitConnectionPointsHook drops every override when gSettings.enabled is false).
+    // Each site guards its own path, so they are not a group: every site that installs helps.
+    void InstallConnectionTableGuard() {
+        constexpr std::array<const char*, 3> kInitNames = {
+            "InitConnectionPoints@Init", "InitConnectionPoints@SetDefaultExemplar", "InitConnectionPoints@Read"};
+        constexpr std::array<uintptr_t, 3> kInitSites = {
+            kInitConnectionPoints_CallSite_Init, kInitConnectionPoints_CallSite_SetDefaultExemplar,
+            kInitConnectionPoints_CallSite_Read};
+        for (size_t i = 0; i < kInitSites.size(); ++i) {
+            ++total_;
+            installed_ += InstallCallSitePatch(initConnectionPointsPatches_[i], kInitNames[i], kInitSites[i],
+                                               kInitConnectionPoints, &InitConnectionPointsHook) ? 1 : 0;
+        }
+    }
+
+    void InstallModelHook() {
+        PatchGroup modelGroup("model quarter-turn");
+        modelGroup.Add(InstallCallSitePatch(modelInstanceIdPatch_, "GetModelInstanceID@LoadModel",
+                                            kGetModelInstanceID_CallSite_LoadModel, kGetModelInstanceID,
+                                            &GetModelInstanceIDHook), modelInstanceIdPatch_);
+        Commit(modelGroup);
+    }
+
+    // Everything that reads gOverrides needs the destructor hook: the engine recycles pole
+    // addresses from a fixed pool, so without it a new pole could inherit a dead pole's override.
+    bool InstallLifetimeHook() {
+        PatchGroup lifetimeGroup("pole lifetime (destructor)");
+        lifetimeGroup.Add(InstallCallSitePatch(destructorPatch_, "Destructor@DeletingDtor",
+                                               kDestructor_CallSite_DeletingDtor, kDestructor, &DestructorHook),
+                          destructorPatch_);
+        gOverridesAllowed = Commit(lifetimeGroup);
+        if (!gOverridesAllowed) {
+            LOG_ERROR("PowerPoleCustomization: without the destructor hook no pole customization is applied "
+                      "(attach points, wire appearance, foundation pads).");
+        }
+        return gOverridesAllowed;
+    }
+
+    void InstallConnectionHooks() {
+        PatchGroup connectionGroup("custom wires (AddConnection/UpdateConnection)");
+        for (size_t i = 0; i < kAddConnectionCallSites.size(); ++i) {
+            connectionGroup.Add(InstallCallSitePatch(addConnectionPatches_[i], "AddConnection@PlacePoles",
+                                                     kAddConnectionCallSites[i], kAddConnection,
+                                                     &AddConnectionHook), addConnectionPatches_[i]);
+        }
+        for (size_t i = 0; i < kUpdateConnectionCallSites.size(); ++i) {
+            connectionGroup.Add(InstallCallSitePatch(updateConnectionPatches_[i],
+                                                     "UpdateConnection@SetDefaultExemplar",
+                                                     kUpdateConnectionCallSites[i], kUpdateConnection,
+                                                     &UpdateConnectionHook), updateConnectionPatches_[i]);
+        }
+        Commit(connectionGroup);
+    }
+
+    // Each draw-time lookup patches one site and resolves its value by itself.
+    void InstallDrawHooks() {
+        PatchGroup widthGroup("per-wire width");
+        widthGroup.Add(wireWidthLookupPatch_.Install(), wireWidthLookupPatch_);
+        Commit(widthGroup);
+        PatchGroup strandGroup("wire strand texture");
+        strandGroup.Add(wireStrandTexturePatch_.Install(kWireStrandTextureSite, kVanillaWireStrandTextureId,
+                                                        &WireStrandTextureHook, "WireStrandTexture",
+                                                        kMovEsiOpcode), wireStrandTexturePatch_);
+        Commit(strandGroup);
+        PatchGroup buoyTextureGroup("wire buoy texture");
+        buoyTextureGroup.Add(wireBuoyTexturePatch_.Install(kWireBuoyTextureSite, kVanillaWireBuoyTextureId,
+                                                           &WireBuoyTextureHook, "WireBuoyTexture",
+                                                           kMovEsiOpcode), wireBuoyTexturePatch_);
+        Commit(buoyTextureGroup);
+        PatchGroup buoySizeGroup("water buoy size");
+        buoySizeGroup.Add(waterBallSizePatch_.Install(kWaterBallSizeSite,
+                              {0xa1, 0x98, 0x67, 0xb4, 0x00, 0xd9, 0x04, 0x90, 0x8d, 0x04, 0x90},
+                              &WaterBallSizeHook, "WaterBallSize"), waterBallSizePatch_);
+        Commit(buoySizeGroup);
+    }
+
+    // The three CreateFloor callers rebuild the same pad: all of them, or the pad reverts on some paths.
+    bool InstallFoundationPadHooks() {
+        PatchGroup floorGroup("foundation pad (CreateFloor)");
+        floorGroup.Add(InstallCallSitePatch(createFloorPatches_[0], "CreateFloor@SetPosition",
+                                            kCreateFloor_CallSite_SetPosition, kCreateFloor, &CreateFloorHook),
+                       createFloorPatches_[0]);
+        floorGroup.Add(InstallCallSitePatch(createFloorPatches_[1], "CreateFloor@Draw",
+                                            kCreateFloor_CallSite_Draw, kCreateFloor, &CreateFloorHook),
+                       createFloorPatches_[1]);
+        floorGroup.Add(InstallCallSitePatch(createFloorPatches_[2], "CreateFloor@ChangeZoomLevel",
+                                            kCreateFloor_CallSite_ChangeZoomLevel, kCreateFloor,
+                                            &CreateFloorHook), createFloorPatches_[2]);
+        return Commit(floorGroup);
+    }
+
+    // Both sites of one texture feed the same bucket walk (index and compare): never one of them alone.
+    void InstallPadTextureHooks() {
+        PatchGroup floorTextureGroup("foundation floor texture");
+        floorTextureGroup.Add(floorTextureHashPatch1_.Install(kFloorTextureHashSite1, kVanillaFloorTextureId,
+                                                              &FloorTextureHashHook, "FloorTextureHash@1"),
+                              floorTextureHashPatch1_);
+        floorTextureGroup.Add(floorTextureHashPatch2_.Install(kFloorTextureHashSite2, kVanillaFloorTextureId,
+                                                              &FloorTextureHashHook, "FloorTextureHash@2"),
+                              floorTextureHashPatch2_);
+        Commit(floorTextureGroup);
+        PatchGroup wallTextureGroup("foundation wall texture");
+        wallTextureGroup.Add(wallTextureHashPatch1_.Install(kWallTextureHashSite1, kVanillaWallTextureId,
+                                                            &WallTextureHashHook, "WallTextureHash@1"),
+                             wallTextureHashPatch1_);
+        wallTextureGroup.Add(wallTextureHashPatch2_.Install(kWallTextureHashSite2, kVanillaWallTextureId,
+                                                            &WallTextureHashHook, "WallTextureHash@2"),
+                             wallTextureHashPatch2_);
+        Commit(wallTextureGroup);
+    }
+
+    void InstallRemoveConnectionHooks() {
+        PatchGroup removeGroup("follow-span pad on RemoveConnection");
+        for (size_t i = 0; i < kRemoveConnectionCallSites.size(); ++i) {
+            removeGroup.Add(InstallCallSitePatch(removeConnectionPatches_[i], "RemoveConnection",
+                                                 kRemoveConnectionCallSites[i], kRemoveConnection,
+                                                 &RemoveConnectionHook), removeConnectionPatches_[i]);
+        }
+        Commit(removeGroup);
+    }
+
+    bool InstallStyleHooks() {
+        PatchGroup styleGroup("pole styles (CreatePowerPole lookups)");
+        styleGroup.Add(poleStyleLookupPatch1_.Install(kPoleStyleLookupSite1,
+                           {0x8b, 0x04, 0xbd, 0xb0, 0x67, 0xb4, 0x00}, &PoleStyleLookupHook, "PoleStyleLookup@1"),
+                       poleStyleLookupPatch1_);
+        styleGroup.Add(poleStyleLookupPatch2_.Install(kPoleStyleLookupSite2,
+                           {0x8b, 0x04, 0xbd, 0xb0, 0x67, 0xb4, 0x00}, &PoleStyleLookupHook, "PoleStyleLookup@2"),
+                       poleStyleLookupPatch2_);
+        return Commit(styleGroup);
+    }
+
+    bool InstallSpacingHooks() {
+        PatchGroup spacingGroup("pole spacing (DeterminePolePositions)");
+        for (size_t i = 0; i < kDeterminePolePositionsCallSites.size(); ++i) {
+            spacingGroup.Add(InstallCallSitePatch(determinePolePositionsPatches_[i], "DeterminePolePositions",
+                                                  kDeterminePolePositionsCallSites[i], kDeterminePolePositions,
+                                                  &DeterminePolePositionsHook), determinePolePositionsPatches_[i]);
+        }
+        return Commit(spacingGroup);
+    }
+
+    // FAR drag (docs SS17): a vtable-slot swap, valid only together with the spacing scope above.
+    bool InstallFarDragHook() {
+        PatchGroup farGroup("FAR drag");
+        farGroup.Add(farDrawNetworkLinePatch_.Install(kPowerToolDrawNetworkLineSlot, kDrawNetworkLine,
+                                                      &FarDrawNetworkLineHook, "FarDrawNetworkLine"),
+                     farDrawNetworkLinePatch_);
+        return Commit(farGroup);
+    }
+
+    void InstallKeepWiresHook() {
+        PatchGroup keepWiresGroup("keepwires");
+        keepWiresGroup.Add(keepWiresPatch_.Install(kUpdateOnZoneChange, {0x83, 0xec, 0x68, 0x8b, 0x44, 0x24, 0x7c},
+                                                   &KeepWiresOnZoneChangeHook, "KeepWiresOnZoneChange"),
+                           keepWiresPatch_);
+        Commit(keepWiresGroup);
+    }
+
+    // SC4SIM: power lines across zones -- the two hooked callers and the zoned branch they arm.
+    void InstallCrossZonesHooks() {
+        PatchGroup zonesGroup("power lines across zones");
+        zonesGroup.Add(cellZonedBranchPatch_.Install(kCellZonedBranch,
+                           {0xc7, 0x44, 0x24, 0x14, 0x01, 0x00, 0x00, 0x00, 0xe9, 0xb7, 0x00, 0x00, 0x00},
+                           &CellZonedBranchHook, "CellIsOKForPlacement zoned branch", kJmpRel32),
+                       cellZonedBranchPatch_);
+        for (size_t i = 0; i < kCellIsOKForPlacementCallSites.size(); ++i) {
+            zonesGroup.Add(InstallCallSitePatch(cellIsOKForPlacementPatches_[i], "CellIsOKForPlacement",
+                                                kCellIsOKForPlacementCallSites[i], kCellIsOKForPlacement,
+                                                &CellIsOKForPlacementHook), cellIsOKForPlacementPatches_[i]);
+        }
+        Commit(zonesGroup);
+    }
+
+    // SC4SIM: dezoning under new poles -- recorded by PlacePoles, applied when the drag ends.
+    void InstallDezoneHooks() {
+        PatchGroup dezoneGroup("dezone under new poles");
+        for (size_t i = 0; i < kPlacePolesCallSites.size(); ++i) {
+            dezoneGroup.Add(InstallCallSitePatch(placePolesPatches_[i], "PlacePoles", kPlacePolesCallSites[i],
+                                                 kPlacePoles, &PlacePolesHook), placePolesPatches_[i]);
+        }
+        dezoneGroup.Add(onMouseDownLPatch_.Install(kOnMouseDownLSlot, kOnMouseDownL, &OnMouseDownLHook,
+                                                   "OnMouseDownL@NetworkToolInputControl"), onMouseDownLPatch_);
+        dezoneGroup.Add(onMouseUpLPatch_.Install(kOnMouseUpLSlot, kOnMouseUpL, &OnMouseUpLHook,
+                                                 "OnMouseUpL@NetworkToolInputControl"), onMouseUpLPatch_);
+        Commit(dezoneGroup);
+    }
+
+    // Tab / Shift-Tab pole-style switch: useless without the style lookups.
+    bool InstallStyleKeyHook() {
+        PatchGroup keyGroup("Tab style switch");
+        keyGroup.Add(onKeyDownPatch_.Install(kOnKeyDownSlot, kOnKeyDown, &OnKeyDownHook,
+                                             "OnKeyDown@NetworkToolInputControl"), onKeyDownPatch_);
+        return Commit(keyGroup);
+    }
+
+    void RegisterCheat() {
+        const cISC4AppPtr app;
+        if (app) {
+            if (auto* const cheats = app->GetCheatCodeManager()) {
+                if (cheats->RegisterCheatCode(kCheatKeepWires, cRZBaseString("keepwires"))) {
+                    cheatManager_ = cheats;
+                    LOG_INFO("PowerPoleCustomization: cheat code registered (keepwires) -- toggles "
+                             "suppression of power-line rerouting on zone changes.");
+                } else {
+                    LOG_WARN("PowerPoleCustomization: failed to register cheat code keepwires.");
+                }
+            }
+        }
+    }
+
     // The call site must target expectedTarget; RelativeCallPatch checks it before writing anything.
     static bool InstallCallSitePatch(PowerPoles::RelativeCallPatch& patch, const char* name,
                                      const uintptr_t callSite, const uintptr_t expectedTarget, void* hookFn) {
@@ -3874,6 +3952,8 @@ private:
     VTableSlotPatch onMouseDownLPatch_{};      // SC4SIM: drag start (forget pending pole cells)
     VTableSlotPatch onMouseUpLPatch_{};        // SC4SIM: drag end (dezone pending pole cells)
     bool styleUiValidated_ = false;            // OnKeyDown + FAR vtable slots byte-confirmed at install
+    size_t installed_ = 0;                     // patches installed, of total_
+    size_t total_ = 0;
     cRZAutoRefCount<cIGZCheatCodeManager> cheatManager_; // holds the keepwires cheat registration
 };
 

@@ -85,8 +85,18 @@ loader puts every Capacity Satisfied pair in **one** group. The lot keeps the sa
 | 64 | `GetJobs` `0x006BF800` | uses only the population of the primary developer type |
 
 The two `GetCapacity` overloads are in the reverse order of the gzcom-dll header (MSVC groups overloads). That does
-not matter when the DLL is built with MSVC, because MSVC reverses them in the same way. The module calls the slots
-by number anyway.
+not matter when the DLL is built with MSVC, because MSVC reverses them in the same way.
+
+The module calls the game through the gzcom-dll interfaces. Two methods are still called by slot number, because their
+gzcom-dll signature is not the game's:
+
+| Method | gzcom-dll | Game |
+| --- | --- | --- |
+| `cISC4ResidentialSimulator::GetCellWorkforcePercent` (slot 30) | returns `float` | returns an `SC4Percentage` through a hidden pointer (call at `0x006A5B2A`) |
+| `cISC4TrafficSimulator::GetTravelStrategyPercentages` (slot 26) | takes an `SC4Vector` by value | takes a pointer to it (call in `0x006C27E0`) |
+
+The rules and formulas are in `src/mixed/MixedOccupancyModel.cpp`, which has no game code and is tested by
+`tools/mixed-occupancy-test`; `src/mixed/MixedOccupancy.cpp` holds the hooks.
 
 ### GetAvailableCapacity (`0x006C0640`)
 

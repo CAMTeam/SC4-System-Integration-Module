@@ -24,6 +24,7 @@ set(SC4SIM_SOURCES
   src/water/WaterBuildingOccupantFilter.cpp
   src/water/WaterBuildingPropertyUtil.cpp
   src/mixed/MixedOccupancy.cpp
+  src/mixed/MixedOccupancyModel.cpp
   src/zones/ManufacturingZone.cpp
   src/fixes/TripCapacityFix.cpp
   src/fixes/BudgetFixes.cpp

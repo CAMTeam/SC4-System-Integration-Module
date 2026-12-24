@@ -257,7 +257,9 @@ industriale invece di 20. La correzione fa usare a ciascun termine il proprio fa
 sc4-seaport-demand-cap-fix di Nicholas Hayes (LGPL 2.1), integrato con il consenso dell'autore. Il cheat
 `LogIndustrialDemandValues` (solo con `[SC4SIM] DebugCheats=true`) scrive in `SC4SIM.log` domande e cap industriali. Se `SC4SeaportDemandCapFix.dll` è
 accanto a `SC4SIM.dll`, SC4SIM lascia la correzione alla DLL separata. Impostazione: `[GameFixes] SeaportDemandCapFix`
-(attiva di default).
+(attiva di default). Dalla 1.13.1, se un plugin corregge già il bug scambiando i due fattori nell'exemplar del
+simulatore di domanda ("Demand Simulator Update for Seaports.dat" dei Functional Seaports), SC4SIM non tocca il codice
+del gioco: le due correzioni insieme si annullavano e il sollievo industriale tornava a 2 per viaggio.
 
 ## Priorità degli avvisi di sottofinanziamento (1.10.0)
 

@@ -222,6 +222,31 @@ As in the original DLL, the displacements of the two FMUL instructions are swapp
 them it leaves them as they are, and if they are something else it patches nothing. The bytes are restored when the
 game closes. If `SC4SeaportDemandCapFix.dll` is next to `SC4SIM.dll`, SC4SIM leaves the patch and the cheat to it.
 
+### Plugins that correct the data (1.13.1)
+
+Some mods correct the same bug without code, by swapping the two values in the tuning exemplar
+(`0x6534284A-0xE7E2C2DB-0x4A1F3CE6`): the unpatched game then multiplies industrial trips by 20 and commercial trips by
+2. `Demand Simulator Update for Seaports.dat`, distributed with the Functional Seaports, does this. Until 1.13.0 SC4SIM
+swapped the operands as well, and the two corrections cancelled out:
+
+| Game code | Tuning exemplar | Industrial relief per trip | Commercial relief per trip |
+|---|---|---|---|
+| original | stock (2, 20) | 2 | 20 |
+| fixed | stock (2, 20) | 20 | 2 |
+| original | swapped (20, 2) | 20 | 2 |
+| fixed | swapped (20, 2) | **2** | **20** |
+
+I-HT probably suffers first because its base cap in the Maxis data is the lowest (4000, against 7000 for I-M and 14000
+for I-D).
+
+Since 1.13.1 the code is patched when the first city opens, not at start: SC4SIM reads the exemplar the game uses (the
+last plugin loaded wins) and, if the commercial factor is greater than the industrial one, leaves the code as it is. If
+another DLL has already patched the code and the data is swapped too, SC4SIM only writes a warning. The accumulators
+(`+0xA8`, `+0xAC`) are saved with the city and the game applies the difference every month, so a city that ran with
+both corrections recovers this part of its relief at the next monthly update.
+
+A mod that really wants the commercial factor to be the greater one is treated as a data correction; none is known.
+
 ### Cheat
 
 `LogIndustrialDemandValues` (same cheat as the original DLL; registered only with `[SC4SIM] DebugCheats=true`) writes to `SC4SIM.log` the supply, demand and cap of the
@@ -234,3 +259,7 @@ demands read by the original (`0x4300` and `0x4400`, index `0x20000`) and, to ch
 The effect builds up month by month: the relief is recalculated at each monthly update and applied as a change from
 the previous month. Compare the same save with the fix on and off, in a city whose seaport is connected and used by
 freight trucks, after one or two months: `0x4800` and the industrial caps should be higher with the fix.
+
+When the first city opens, `SC4SIM.log` shows `SeaportDemandCapFix: tuning exemplar factors: commercial 2.00, industrial
+20.00.` followed by `seaport trips use the industrial factor...`, or, with the factors swapped by a plugin, `commercial
+20.00, industrial 2.00.` followed by `a plugin already corrects the bug...`.

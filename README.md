@@ -84,7 +84,7 @@ it and says so in the log:
    [Building](#building)).
 2. Copy `SC4SIM.dll` and, optionally, `SC4SIM.ini` to your SimCity 4 **Plugins** folder.
 3. Start the game. `SC4SIM.log`, created next to the DLL, should report:
-   - `SC4 SIM DLL 1.13.0`;
+   - `SC4 SIM DLL 1.13.1`;
    - `PowerPoleCustomization: installed N of N patches`;
    - `AdvancedWater: installed the water building query UI hook`;
    - `MixedOccupancy: enabled (...)`;
@@ -352,7 +352,7 @@ Details, the news events and the tests are in [`docs/afterlife.md`](docs/afterli
 | | `FundingSliderResetStuck` | `false` | When a city opens and a department needed a resync, a department left at 0 % or at its maximum goes back to 100 %. |
 | | `RemovePhantomBudgetItems` | `true` | Registers the `RemovePhantomBudgetItems` cheat. |
 | | `PortUpgradeFix` | `true` | Fixes port upgrades: a staged seaport no longer loses its industrial cap relief at every upgrade. |
-| | `SeaportDemandCapFix` | `true` | Seaport trips give industrial cap relief with the industrial factor (port of sc4-seaport-demand-cap-fix); `LogIndustrialDemandValues` cheat with `[SC4SIM] DebugCheats=true`. |
+| | `SeaportDemandCapFix` | `true` | Seaport trips give industrial cap relief with the industrial factor (port of sc4-seaport-demand-cap-fix), unless a plugin already corrects the factors in the demand simulator exemplar; `LogIndustrialDemandValues` cheat with `[SC4SIM] DebugCheats=true`. |
 | `[UnderfundedNotices]` | `Enabled` | `true` | Sets the priorities of the Fixed Underfunded Notices (FUN) when a city opens. |
 | | `Preset` | `Urgent` | `Urgent` or `MedHigh`, as CoriBoom's two files. |
 | | `HospitalUnderfunded`, `SchoolUnderfunded`, `LibraryUnderfunded`, `MuseumUnderfunded`, `HealthStrike`, `SchoolStrike`, `FireStrike`, `PoliceStrike` | empty | Priority of one notice over the preset: `VeryLow`, `Low`, `MedLow`, `MedMedLow`, `Medium`, `MedHigh`, `High`, `Urgent` or 0–100. |

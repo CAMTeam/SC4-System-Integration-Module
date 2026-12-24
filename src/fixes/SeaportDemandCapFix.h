@@ -8,10 +8,11 @@ namespace SeaportDemandCapFix
 {
 	// Reads [GameFixes] SeaportDemandCapFix from SC4SIM.ini.
 	void OnStart();
-	// Patches the two operands after checking the code, registers the LogIndustrialDemandValues cheat.
+	// Checks the game code and registers the LogIndustrialDemandValues cheat.
 	void PostAppInit();
 	// Restores the original operands and unregisters the cheat.
 	void PostAppShutdown();
-	// Cheat (0x230E27AC) messages.
+	// First city opened (0x26D31EC1): patches the two operands, unless a plugin already swaps the factors in the tuning
+	// exemplar. Cheat (0x230E27AC) messages.
 	void DoMessage(cIGZMessage2* message);
 }

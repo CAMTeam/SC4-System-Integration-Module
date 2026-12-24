@@ -145,6 +145,7 @@
     <ClInclude Include="src\fixes\BudgetFixes.h" />
     <ClInclude Include="src\fixes\PortUpgradeFix.h" />
     <ClInclude Include="src\fixes\SeaportDemandCapFix.h" />
+    <ClInclude Include="src\fixes\SeaportFixModel.h" />
     <ClInclude Include="src\advisors\UnderfundedNotices.h" />
     <ClInclude Include="src\afterlife\Afterlife.h" />
     <ClInclude Include="src\afterlife\AfterlifeModel.h" />

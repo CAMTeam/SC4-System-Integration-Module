@@ -106,6 +106,10 @@
 //    two factors in the demand simulator exemplar (for example "Demand Simulator Update for Seaports.dat"). With both
 //    corrections a seaport trip gave 2 of industrial cap relief again instead of 20.
 //
+// Version 1.13.2:
+//  * Port upgrade fix: the new stage gets its demand effects at once, at the old stage's utilisation, instead of at the
+//    next monthly update: no more months without cap relief after an upgrade.
+//
 // The reward creators themselves are Lua (create_reward_utilities, ...): reward scripts call them while the game
 // compiles them, before any DLL can reach the city's Lua, so they live in the SIM Lua package 0x0151A000.
 #include "SimLog.h"

@@ -12,7 +12,7 @@
 // Every month (0x006E9980) the port developer calls cSC4DemandSimulator::UpdateOccupantEffects (vtable slot 7,
 // 0x006A6C90) with the lot's current building type, the utilisation at +0x1C and the new utilisation: the demand
 // simulator removes old x values and adds new x values of that building type (0x006A5920), and +0x1C takes the new
-// utilisation. Maxis and PEG seaports have no such properties; the BSC Functional Seaports give every stage Demand
+// utilisation. Maxis seaports have no such properties; the BSC Functional Seaports give every stage Demand
 // Satisfied on the industrial caps 0x4A00, 0x4B00 and 0x4C00, growing with the stage (BRT Seaport: 2400 at stage 1,
 // 35200 at stage 8), plus jobs, all with 0x27812844 = true.
 //
@@ -26,18 +26,26 @@
 // Jobs drift the same way, by much smaller amounts.
 //
 // The fix redirects the call at 0x006E9C0E. Before the game's upgrade, it removes the effects of the stage being
-// replaced, with that stage's building type and the utilisation at +0x1C (UpdateOccupantEffects(type, u, 0)), and
-// sets +0x1C to 0. The next monthly update then adds the new stage's values from zero, so each stage takes out exactly
-// what it put in. Cities saved with the bug keep the relief already lost; the fix stops further losses.
+// replaced, with that stage's building type and the utilisation u at +0x1C (UpdateOccupantEffects(type, u, 0)). After
+// it, it adds those of the new stage at the same u and puts u back at +0x1C. The next monthly update then removes the
+// new stage's values at u and adds them at the real utilisation, so each stage takes out exactly what it put in.
+// Cities saved with the bug keep the relief already lost; the fix stops further losses.
+//
+// Up to 1.13.1 the new stage's effects were left to the next monthly update. That update skips the ports whose lot
+// condition is 1 (0x006E9A45). Every new lot starts so (StartConstruction, 0x006CC4DA) until the utility code finds it
+// powered (0x006CAD85), so the port could stay without relief for months, while the unmodified game keeps the old
+// relief. Confidence of the hook: probable (read from the disassembly, not yet measured in game).
 //
 ////////////////////////////////////////////////////////////////////////////
 
 #include "PortUpgradeFix.h"
+#include "SeaportFixModel.h"
 #include "SimLog.h"
 #include "VersionDetection.h"
 
 #include "cISC4App.h"
 #include "cISC4City.h"
+#include "cISC4DemandSimulator.h"
 #include "cISC4Lot.h"
 #include "cISC4LotManager.h"
 #include "GZServPtrs.h"
@@ -61,6 +69,8 @@ namespace
 	// cSC4DemandSimulator vtable slot 7: UpdateOccupantEffects(uint32 buildingType, float const& old, float const& new).
 	constexpr uintptr_t kDemandSimulatorSlot7 = 0x00AB0E64;
 	constexpr uintptr_t kUpdateOccupantEffects = 0x006A6C90;
+
+	constexpr size_t kUpdateOccupantEffectsSlot = 7;
 
 	// Port entry fields.
 	constexpr size_t kEntryRefreshLot = 0x0C;
@@ -123,36 +133,63 @@ namespace
 		return lotManager->GetLot(x, z, true);
 	}
 
-	// Removes the effects of the stage about to be replaced, then lets the game upgrade.
+	uint32_t EntryBuildingType(cISC4City* city, uint8_t* entry)
+	{
+		cISC4Lot* const lot = EntryLot(city, entry);
+		return lot ? lot->GetBuildingType(false) : 0;
+	}
+
+	// Raw slot because gzcom-dll declares the first argument of cISC4DemandSimulator::UpdateOccupantEffects as an
+	// SC4Percentage, while the game takes the building type (0x006A6C90 passes it to the lookup at 0x006A5920). To be
+	// corrected in SC4SDK/gzcom-dll.
+	void UpdateOccupantEffects(cISC4DemandSimulator* demandSimulator, uint32_t buildingType, float oldValue, float newValue)
+	{
+		void* const simulator = demandSimulator;
+		auto update = reinterpret_cast<UpdateOccupantEffectsFn>((*reinterpret_cast<void***>(simulator))[kUpdateOccupantEffectsSlot]);
+		update(simulator, buildingType, oldValue, newValue);
+	}
+
+	// Removes the effects of the stage about to be replaced, lets the game upgrade, then adds those of the new stage.
 	bool __fastcall UpgradePortHook(void* portDeveloper, void* /*edx*/, uint8_t* entry, uint32_t lotConfigurationID)
 	{
-		if (entry)
+		const auto upgrade = [=] {
+			return reinterpret_cast<UpgradePortFn>(kUpgradePort)(portDeveloper, entry, lotConfigurationID);
+		};
+		cISC4AppPtr app;
+		cISC4City* const city = app ? app->GetCity() : nullptr;
+		cISC4DemandSimulator* const demandSimulator = city ? city->GetDemandSimulator() : nullptr;
+		if (!entry || !demandSimulator) return upgrade();
+
+		uint32_t oldType = 0;
+		const auto removeOld = [&](float utilisation) {
+			oldType = EntryBuildingType(city, entry);
+			if (oldType == 0) return false;
+			UpdateOccupantEffects(demandSimulator, oldType, utilisation, 0.0f);
+			return true;
+		};
+		const auto addNew = [&](float utilisation) {
+			const uint32_t newType = EntryBuildingType(city, entry);
+			if (newType == 0) return false;
+			UpdateOccupantEffects(demandSimulator, newType, 0.0f, utilisation);
+			++correctedUpgrades;
+			SimLog::Write(SimLog::Level::Info,
+				"PortUpgradeFix: port at cell (%d, %d) upgraded from building 0x%08X to 0x%08X: demand effects moved to the new "
+				"stage at utilisation %.2f.",
+				static_cast<int>(*reinterpret_cast<int16_t*>(entry + kEntryCellX)),
+				static_cast<int>(*reinterpret_cast<int16_t*>(entry + kEntryCellZ)),
+				static_cast<unsigned>(oldType), static_cast<unsigned>(newType), static_cast<double>(utilisation));
+			return true;
+		};
+		float& utilisation = *reinterpret_cast<float*>(entry + kEntryUtilisation);
+		const bool upgraded = SeaportFixModel::ReplaceStage(utilisation, removeOld, upgrade, addNew);
+		if (oldType != 0 && utilisation == 0.0f)
 		{
-			float& utilisation = *reinterpret_cast<float*>(entry + kEntryUtilisation);
-			if (utilisation != 0.0f)
-			{
-				cISC4AppPtr app;
-				cISC4City* city = app ? app->GetCity() : nullptr;
-				void* demandSimulator = city ? static_cast<void*>(city->GetDemandSimulator()) : nullptr;
-				cISC4Lot* lot = city ? EntryLot(city, entry) : nullptr;
-				const uint32_t buildingType = lot ? lot->GetBuildingType(false) : 0;
-				if (demandSimulator && buildingType != 0)
-				{
-					const float zero = 0.0f;
-					const float old = utilisation;
-					auto update = reinterpret_cast<UpdateOccupantEffectsFn>((*reinterpret_cast<void***>(demandSimulator))[7]);
-					update(demandSimulator, buildingType, old, zero);
-					utilisation = 0.0f;
-					++correctedUpgrades;
-					SimLog::Write(SimLog::Level::Info,
-						"PortUpgradeFix: port at cell (%d, %d) upgrading from building 0x%08X: removed its demand effects at utilisation %.2f.",
-						static_cast<int>(*reinterpret_cast<int16_t*>(entry + kEntryCellX)),
-						static_cast<int>(*reinterpret_cast<int16_t*>(entry + kEntryCellZ)),
-						static_cast<unsigned>(buildingType), static_cast<double>(old));
-				}
-			}
+			SimLog::Write(SimLog::Level::Warning,
+				"PortUpgradeFix: port upgrade from building 0x%08X %s: the old stage's demand effects are removed, the next "
+				"monthly update applies those of the port, if any.",
+				static_cast<unsigned>(oldType), upgraded ? "done, new building unknown" : "failed");
 		}
-		return reinterpret_cast<UpgradePortFn>(kUpgradePort)(portDeveloper, entry, lotConfigurationID);
+		return upgraded;
 	}
 }
 
@@ -195,7 +232,7 @@ void PortUpgradeFix::PostAppInit()
 	std::memcpy(call + 1, &rel, sizeof(rel));
 	patched = WriteCode(kUpgradeCallSite, call, sizeof(call));
 	SimLog::Write(patched ? SimLog::Level::Info : SimLog::Level::Error, patched
-		? "PortUpgradeFix: port upgrades remove the old stage's demand effects before the new stage replaces it."
+		? "PortUpgradeFix: port upgrades move the demand effects from the old stage to the new one."
 		: "PortUpgradeFix: could not patch the port upgrade call.");
 }
 

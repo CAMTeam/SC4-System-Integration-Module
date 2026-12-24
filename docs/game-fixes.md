@@ -157,7 +157,7 @@ developer calls `cSC4DemandSimulator::UpdateOccupantEffects` (vtable slot 7, `0x
 building type, the old and the new utilisation: the demand simulator removes old × values and adds new × values of
 that building type (`0x006A5920`).
 
-Maxis and PEG seaports have none of these properties. The BSC Functional Seaports give every stage Demand Satisfied on
+Maxis seaports have none of these properties. The BSC Functional Seaports give every stage Demand Satisfied on
 the industrial caps `0x4A00`, `0x4B00` and `0x4C00` that grows with the stage (BRT Seaport: 2400, 7200, 12000, 16400,
 21200, 25600, 30400, 35200), plus jobs, all with `0x27812844 = true`.
 
@@ -180,8 +180,20 @@ the stage, which only the staged ports have.
 ### The fix
 
 The call at `0x006E9C0E` goes to SC4SIM first. If the entry has a utilisation applied, SC4SIM calls
-`UpdateOccupantEffects(old stage's building type, utilisation, 0)` and sets `+0x1C` to 0, then lets the game upgrade.
-The next monthly update adds the new stage's values from zero, so each stage takes out exactly what it put in. Before
+`UpdateOccupantEffects(old stage's building type, utilisation, 0)`, lets the game upgrade, then calls
+`UpdateOccupantEffects(new stage's building type, 0, utilisation)` and puts the utilisation back at `+0x1C`. The next
+monthly update replaces it with the real one, so each stage takes out exactly what it put in. If the upgrade fails,
+nothing is added and `+0x1C` stays 0.
+
+Up to 1.13.1 the new stage's values were left to the next monthly update. That update skips ports whose lot condition is
+1 (`0x006E9A45`), and every new lot starts so (StartConstruction, `0x006CC4DA`) until the utility code finds it powered
+(`0x006CAD85`). A port could therefore stay without relief after an upgrade, while the unmodified game keeps the old relief until then.
+
+Some staged ports give the same relief at every stage: the PEG Container Port of Functional Seaports v2 has 2400 on
+`0x4A00`, `0x4B00` and `0x4C00` in all three. The upgrade bug does not touch their relief, and upgrading them adds
+none; this is in the plugin's data.
+
+Before
 patching, SC4SIM checks the game version, that the call still targets `0x006E92A0` and that slot 7 of the demand
 simulator's vtable is `0x006A6C90`; the original call is restored when the game closes. Each corrected upgrade is
 written to `SC4SIM.log`.
@@ -193,7 +205,7 @@ SeaportDemandCapFix (included in SC4SIM, see below) changes the seaport trips te
 ### To check in game
 
 Use a seaport of the BSC Functional Seaports with enough freight to upgrade. When it upgrades, `SC4SIM.log` shows
-`PortUpgradeFix: port at cell (x, z) upgrading from building 0x...`. The I-D, I-M and I-HT cap relief (data view or
+`PortUpgradeFix: port at cell (x, z) upgraded from building 0x... to 0x...`. The I-D, I-M and I-HT cap relief (data view or
 demand cheats) should grow with the stages instead of staying at the stage 1 value or dropping.
 
 ## Seaport demand cap (1.11.0)

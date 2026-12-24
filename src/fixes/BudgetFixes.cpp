@@ -36,6 +36,8 @@
 // category the buildings whose plugin is no longer installed (no Exemplar Type property 0x10), or every building with
 // "all", and their line items. Behaviour and messages are those of the original 1.x DLL.
 //
+// Confidence of the funding slider hook: probable (read from the disassembly, not yet measured in game).
+//
 ////////////////////////////////////////////////////////////////////////////
 
 #include "BudgetFixes.h"
@@ -90,7 +92,7 @@ namespace
 	constexpr uint32_t kCheatFundingReset = 0xC4511B02;
 	constexpr const char* kRemovePhantomBudgetItemsName = "RemovePhantomBudgetItems";
 
-	// SimCity 4 1.1.641.
+	// SimCity 4 1.1.641. Source of the addresses and offsets below: disasm.
 	constexpr uint16_t kSupportedGameVersion = 641;
 	constexpr uintptr_t kBudgetSimulatorVtable = 0x00AB0908;   // cISC4BudgetSimulator interface of cSC4BudgetSimulator
 	constexpr uintptr_t kDepartmentBudgetVtable = 0x00AB0EB0;  // cISC4DepartmentBudget interface of cSC4DepartmentBudget
@@ -441,6 +443,52 @@ namespace
 		return !orphanedBuildingOccupants.empty();
 	}
 
+	// Removes the orphaned buildings (or every building, with clearAllItems) of one purpose from a department, and adds
+	// the building types of the orphaned ones to `orphanedBuildings`.
+	void RemoveItemsFromDepartment(cISC4DepartmentBudget* department, uint32_t purposeID, bool clearAllItems,
+		std::unordered_set<uint32_t>& orphanedBuildings)
+	{
+		std::vector<cRZAutoRefCount<cISC4BuildingOccupant>> buildingOccupants;
+		if (GetBudgetItemsToRemove(department, purposeID, clearAllItems, buildingOccupants))
+		{
+			for (cISC4BuildingOccupant* buildingOccupant : buildingOccupants)
+			{
+				// Remove the building from the game's locally funded item list.
+				department->RemoveLocallyFundedObject(buildingOccupant->AsOccupant()->AsPropertyHolder(), purposeID);
+
+				// Some buildings may also have an associated line item.
+				const uint32_t buildingType = buildingOccupant->GetBuildingType();
+				department->RemoveLineItem(buildingType);
+
+				// The orphaned buildings are counted by building type because the Education and
+				// Health categories can have the same building in two different departments.
+				if (!clearAllItems) orphanedBuildings.emplace(buildingType);
+			}
+		}
+
+		// SC4SIM: bring the remaining line items in step at once rather than at the next month.
+		if (fixEnabled && hookInstalled) ResyncDepartment(department);
+	}
+
+	void ShowRemovalResult(std::string_view category, bool clearAllItems, size_t orphanedCount)
+	{
+		char message[128]{};
+		if (clearAllItems)
+		{
+			std::snprintf(message, sizeof(message), "Cleared the %.*s budget category.", static_cast<int>(category.size()), category.data());
+		}
+		else if (orphanedCount == 0)
+		{
+			std::snprintf(message, sizeof(message), "No orphaned budget items found.");
+		}
+		else
+		{
+			std::snprintf(message, sizeof(message), "Removed %u orphaned budget item(s).", static_cast<unsigned>(orphanedCount));
+		}
+		SimLog::Write(SimLog::Level::Info, "RemovePhantomBudgetItems: %s", message);
+		ShowDialog(kRemovePhantomBudgetItemsName, message);
+	}
+
 	void RemovePhantomBudgetItems(const cIGZString* cheatText)
 	{
 		const std::vector<std::string_view> arguments = SplitArguments(cheatText ? cheatText->ToChar() : "");
@@ -467,59 +515,14 @@ namespace
 		if (!budgetSimulator) return;
 
 		std::unordered_set<uint32_t> orphanedBuildings;
-
 		for (const auto& [departmentID, purposeID] : departmentAndPurpose)
 		{
-			cISC4DepartmentBudget* pDepartmentBudget = budgetSimulator->GetDepartmentBudget(departmentID);
-
-			if (pDepartmentBudget)
+			if (cISC4DepartmentBudget* const department = budgetSimulator->GetDepartmentBudget(departmentID))
 			{
-				std::vector<cRZAutoRefCount<cISC4BuildingOccupant>> buildingOccupants;
-
-				if (GetBudgetItemsToRemove(pDepartmentBudget, purposeID, clearAllItems, buildingOccupants))
-				{
-					for (cISC4BuildingOccupant* pBuildingOccupant : buildingOccupants)
-					{
-						// Remove the building from the game's locally funded item list.
-						pDepartmentBudget->RemoveLocallyFundedObject(pBuildingOccupant->AsOccupant()->AsPropertyHolder(), purposeID);
-
-						const uint32_t buildingType = pBuildingOccupant->GetBuildingType();
-
-						// Some buildings may also have an associated line item.
-						pDepartmentBudget->RemoveLineItem(buildingType);
-
-						if (!clearAllItems)
-						{
-							// The orphaned buildings are counted by building type because the Education and
-							// Health categories can have the same building in two different departments.
-							orphanedBuildings.emplace(buildingType);
-						}
-					}
-				}
-
-				// SC4SIM: bring the remaining line items in step at once rather than at the next month.
-				if (fixEnabled && hookInstalled)
-				{
-					ResyncDepartment(pDepartmentBudget);
-				}
+				RemoveItemsFromDepartment(department, purposeID, clearAllItems, orphanedBuildings);
 			}
 		}
-
-		char message[128]{};
-		if (clearAllItems)
-		{
-			std::snprintf(message, sizeof(message), "Cleared the %.*s budget category.", static_cast<int>(category.size()), category.data());
-		}
-		else if (orphanedBuildings.empty())
-		{
-			std::snprintf(message, sizeof(message), "No orphaned budget items found.");
-		}
-		else
-		{
-			std::snprintf(message, sizeof(message), "Removed %u orphaned budget item(s).", static_cast<unsigned>(orphanedBuildings.size()));
-		}
-		SimLog::Write(SimLog::Level::Info, "RemovePhantomBudgetItems: %s", message);
-		ShowDialog(kRemovePhantomBudgetItemsName, message);
+		ShowRemovalResult(category, clearAllItems, orphanedBuildings.size());
 	}
 
 	////////////////////////////////////////////////////////////////////////

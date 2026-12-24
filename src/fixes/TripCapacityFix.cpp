@@ -17,6 +17,7 @@
 // read ("push 0; push edi" before the read call, and the matching "push 1" / "push 2" of the write that follows), so
 // it never patches other code. Existing lots catch up the next time the game refreshes their travel population
 // (UpdateJobs' only caller is cSC4Lot::AddTravelPopulation, 0x006C0CE1). The bytes are restored when the game closes.
+// Confidence: probable (read from the disassembly, not compared with the game call by call).
 //
 ////////////////////////////////////////////////////////////////////////////
 
@@ -35,6 +36,15 @@ EXTERN_C IMAGE_DOS_HEADER __ImageBase;
 
 namespace
 {
+	constexpr uint16_t kSupportedGameVersion = 641;
+
+	// In cSC4Lot::UpdateJobs: "push 0" of the $$ and $$$ capacity reads, and "push wealth" of the matching writes.
+	// Source: disasm.
+	constexpr uintptr_t kReadPushMediumWealth = 0x006BF72F;
+	constexpr uintptr_t kWritePushMediumWealth = 0x006BF782;
+	constexpr uintptr_t kReadPushHighWealth = 0x006BF795;
+	constexpr uintptr_t kWritePushHighWealth = 0x006BF7E9;
+
 	struct Site
 	{
 		const char* name;
@@ -45,8 +55,8 @@ namespace
 	};
 
 	Site sites[] = {
-		{ "$$", 0x006BF72F, 0x006BF782, 1, false },
-		{ "$$$", 0x006BF795, 0x006BF7E9, 2, false },
+		{ "$$", kReadPushMediumWealth, kWritePushMediumWealth, 1, false },
+		{ "$$$", kReadPushHighWealth, kWritePushHighWealth, 2, false },
 	};
 
 	bool enabled = true;
@@ -96,7 +106,7 @@ void TripCapacityFix::PostAppInit()
 	}
 	// Gated on the game version like every other patch, not only on the byte check.
 	const uint16_t version = VersionDetection::GetInstance().GetGameVersion();
-	if (version != 641)
+	if (version != kSupportedGameVersion)
 	{
 		SimLog::Write(SimLog::Level::Warning, "TripCapacityFix: game version %u, the fix needs 1.1.641: not patched.", version);
 		return;

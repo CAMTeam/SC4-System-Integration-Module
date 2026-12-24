@@ -62,7 +62,8 @@
 //  * IsRCIZone is __thiscall (zone), slot 13 of the zone manager vtable (0x00A92E00), with no direct callers;
 //  * PlaceZone is slot 11 of the same vtable (0x004DD780, 10 arguments), with no direct callers.
 // The run-time measurements below stay as a guard against other versions and other DLLs.
-// Tested in game (1.8.0).
+// Tested in game (1.8.0). Confidence of the hooks: verified for the two pure functions, GrowthStageFitsInZone and
+// IsRCIZone (compared with the original in an emulator, docs/manufacturing-zone.md); probable for the others.
 //
 ////////////////////////////////////////////////////////////////////////////
 
@@ -135,8 +136,13 @@ namespace
 	cRZAutoRefCount<cIGZCheatCodeManager> cheatManager;
 	bool brushOn = false;
 
-	// ---------------------------------------------------------------- SimCity 4 1.1.641 (decompilation notes)
+	// ---------------------------------------------------------------- SimCity 4 1.1.641
+	// Source of the addresses and offsets in this file: the decompilation notes, checked in the disassembly
+	// (docs/manufacturing-zone.md); of the zone manager slots: gzcom-dll.
 
+	constexpr uint16_t kSupportedGameVersion = 641;
+
+	// Growth developer, building development simulator and zone manager functions this module hooks.
 	constexpr uintptr_t kGetConstructionInfo = 0x006B38E0;
 	constexpr uintptr_t kGrowthStageFitsInZone = 0x00695340;
 	constexpr uintptr_t kIsRCIZone = 0x004DC300;
@@ -681,7 +687,7 @@ namespace
 	};
 	constexpr size_t kIndustrialSiteCount = std::size(kIndustrialSites);
 	bool industrialSitePatched[kIndustrialSiteCount] = {};
-	uint8_t* industrialThunks = nullptr;   // one 32-byte thunk per register (eax, ecx, edi), then the tooltip thunk
+	uint8_t* industrialThunks = nullptr;   // one kThunkSize thunk per register (eax, ecx, edi), then the tooltip thunk
 
 	// Zone hover tooltip (GetLotHeadlines 0x004D4FD0): the zone type read at 0x004D5063 ([esp+0x10]) chooses the
 	// traffic lines with "dec eax; cmp eax,8; ja; movzx edx,[eax+0x4D5C78]": 1-3, 4-6 and 7-9 are three cases, each
@@ -702,6 +708,8 @@ namespace
 	constexpr uintptr_t kTooltipGateSite = 0x004D3370;
 	constexpr uint8_t kTooltipGateSiteBytes[] = { 0x8D, 0x43, 0xFF, 0x83, 0xF8, 0x08 };
 	constexpr size_t kTooltipGateThunkOffset = 112;
+	constexpr size_t kThunkSize = 32;                    // of each register thunk
+	constexpr size_t kThunkMemorySize = 160;
 	constexpr uintptr_t kDemandListIM = 0x00B09758;      // { 0x4300 (I-M), 0 }
 	constexpr uintptr_t kBestDeveloperCommon = 0x004D33B3;
 	bool tooltipGatePatched = false;
@@ -724,108 +732,123 @@ namespace
 
 	uint8_t* ThunkFor(Reg reg)
 	{
-		return industrialThunks + 32 * (reg == kEax ? 0 : reg == kEcx ? 1 : 2);
+		return industrialThunks + kThunkSize * (reg == kEax ? 0 : reg == kEcx ? 1 : 2);
+	}
+
+	// The thunk of the tooltip's traffic lines: reads the zone and turns the slot into 9 (dense industry).
+	void WriteTooltipThunk(uint8_t* at, uint8_t slot)
+	{
+		// mov eax,[esp+0x14] (0x10 + the return address); cmp eax,slot; jne +5; mov eax,9; dec eax; ret
+		const uint8_t code[] = { 0x8B, 0x44, 0x24, 0x14, 0x83, 0xF8, slot, 0x75, 0x05, 0xB8, 0x09, 0x00, 0x00, 0x00, 0x48, 0xC3 };
+		std::memcpy(at, code, sizeof(code));
+	}
+
+	// The thunk of the tooltip's demand list: gives the slot the game's I-M list, or zone 9's case if that list is not
+	// as expected.
+	void WriteTooltipGateThunk(uint8_t* at, uint8_t slot)
+	{
+		const auto* const list = reinterpret_cast<const uint32_t*>(kDemandListIM);
+		if (list[0] == static_cast<uint32_t>(DeveloperType::IndustrialManufacturing) && list[1] == 0)
+		{
+			// cmp ebx,slot; jne other; mov dword [esp+0x30],0x00B09758; mov dword [esp],0x004D33B3; ret
+			// other: lea eax,[ebx-1]; cmp eax,8; ret
+			uint8_t code[] = { 0x83, 0xFB, slot, 0x75, 0x10,
+				0xC7, 0x44, 0x24, 0x30, 0, 0, 0, 0, 0xC7, 0x04, 0x24, 0, 0, 0, 0, 0xC3,
+				0x8D, 0x43, 0xFF, 0x83, 0xF8, 0x08, 0xC3 };
+			const uint32_t listAddress = kDemandListIM, common = kBestDeveloperCommon;
+			std::memcpy(code + 9, &listAddress, sizeof(listAddress));
+			std::memcpy(code + 16, &common, sizeof(common));
+			std::memcpy(at, code, sizeof(code));
+			return;
+		}
+		// lea eax,[ebx-1]; cmp ebx,slot; jne +5; mov eax,8; cmp eax,8; ret
+		const uint8_t code[] = { 0x8D, 0x43, 0xFF, 0x83, 0xFB, slot, 0x75, 0x05, 0xB8, 0x08, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x08, 0xC3 };
+		std::memcpy(at, code, sizeof(code));
+	}
+
+	bool WriteThunks()
+	{
+		industrialThunks = static_cast<uint8_t*>(VirtualAlloc(nullptr, kThunkMemorySize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+		if (!industrialThunks) return false;
+		const uint8_t slot = static_cast<uint8_t>(settings.slot);
+		for (Reg reg : { kEax, kEcx, kEdi }) WriteThunk(ThunkFor(reg), reg, slot);
+		WriteTooltipThunk(industrialThunks + kTooltipThunkOffset, slot);
+		WriteTooltipGateThunk(industrialThunks + kTooltipGateThunkOffset, slot);
+		FlushInstructionCache(GetCurrentProcess(), industrialThunks, kThunkMemorySize);
+		return true;
+	}
+
+	// Replaces the `size` original bytes at `site` with "call thunk" and nops. False if the bytes are not the expected.
+	template <size_t size>
+	bool PatchSiteWithCall(uintptr_t site, const uint8_t (&original)[size], const uint8_t* thunk)
+	{
+		static_assert(size >= 5);
+		if (std::memcmp(reinterpret_cast<const void*>(site), original, size) != 0) return false;
+		std::array<uint8_t, size> code;
+		code.fill(0x90);
+		code[0] = 0xE8;
+		const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(thunk) - (site + 5));
+		std::memcpy(&code[1], &rel, sizeof(rel));
+		return WriteBytes(site, code.data(), size);
+	}
+
+	void PatchTooltipName()
+	{
+		if (!settings.zoneName) return;
+		const uintptr_t caseAddress = *reinterpret_cast<const uint32_t*>(kTooltipNameTable + 4 * settings.slot);
+		const auto* code = reinterpret_cast<const uint8_t*>(caseAddress);
+		if (caseAddress > kTooltipNameTable - 0x1000 && caseAddress < kTooltipNameTable
+			&& code[0] == 0x6A && code[1] == 0x01 && code[2] == 0x68)
+		{
+			tooltipNameImmediate = caseAddress + 3;
+			tooltipNameOriginal = *reinterpret_cast<const uint32_t*>(tooltipNameImmediate);
+			if (!WriteBytes(tooltipNameImmediate, &settings.zoneName, sizeof(uint32_t))) tooltipNameImmediate = 0;
+		}
+	}
+
+	// Replaces the compare chain of one site by: the kept instruction, "call thunk", the site's own branch and nops.
+	bool PatchIndustrialSite(const IndustrialSite& site)
+	{
+		if (std::memcmp(reinterpret_cast<const void*>(site.address), site.original.data(), site.length) != 0) return false;
+
+		std::array<uint8_t, 18> code;
+		code.fill(0x90);
+		size_t n = 0;
+		for (; n < site.prefix; ++n) code[n] = site.original[3 + n];   // the kept instruction follows the first cmp
+		const int32_t callRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(ThunkFor(site.reg)) - (site.address + n + 5));
+		code[n++] = 0xE8;
+		std::memcpy(&code[n], &callRel, 4);
+		n += 4;
+		if (site.branch == 0x85)
+		{
+			const int32_t rel = static_cast<int32_t>(site.target - (site.address + n + 6));
+			code[n++] = 0x0F;
+			code[n++] = 0x85;
+			std::memcpy(&code[n], &rel, 4);
+			n += 4;
+		}
+		else
+		{
+			const int32_t rel = static_cast<int32_t>(site.target - (site.address + n + 2));
+			if (rel < -128 || rel > 127) return false;
+			code[n++] = site.branch;
+			code[n++] = static_cast<uint8_t>(static_cast<int8_t>(rel));
+		}
+		return n <= site.length && WriteBytes(site.address, code.data(), site.length);
 	}
 
 	uint32_t InstallIndustrialSites()
 	{
-		industrialThunks = static_cast<uint8_t*>(VirtualAlloc(nullptr, 160, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-		if (!industrialThunks) return 0;
-		for (Reg reg : { kEax, kEcx, kEdi }) WriteThunk(ThunkFor(reg), reg, static_cast<uint8_t>(settings.slot));
-		{
-			// mov eax,[esp+0x14] (0x10 + the return address); cmp eax,slot; jne +5; mov eax,9; dec eax; ret
-			const uint8_t tooltip[] = { 0x8B, 0x44, 0x24, 0x14, 0x83, 0xF8, static_cast<uint8_t>(settings.slot), 0x75, 0x05,
-				0xB8, 0x09, 0x00, 0x00, 0x00, 0x48, 0xC3 };
-			std::memcpy(industrialThunks + kTooltipThunkOffset, tooltip, sizeof(tooltip));
-			const auto* const list = reinterpret_cast<const uint32_t*>(kDemandListIM);
-			if (list[0] == 0x4300 && list[1] == 0)
-			{
-				// cmp ebx,slot; jne other; mov dword [esp+0x30],0x00B09758; mov dword [esp],0x004D33B3; ret
-				// other: lea eax,[ebx-1]; cmp eax,8; ret
-				uint8_t gate[] = { 0x83, 0xFB, static_cast<uint8_t>(settings.slot), 0x75, 0x10,
-					0xC7, 0x44, 0x24, 0x30, 0, 0, 0, 0, 0xC7, 0x04, 0x24, 0, 0, 0, 0, 0xC3,
-					0x8D, 0x43, 0xFF, 0x83, 0xF8, 0x08, 0xC3 };
-				const uint32_t listAddress = kDemandListIM, common = kBestDeveloperCommon;
-				std::memcpy(gate + 9, &listAddress, 4);
-				std::memcpy(gate + 16, &common, 4);
-				std::memcpy(industrialThunks + kTooltipGateThunkOffset, gate, sizeof(gate));
-			}
-			else
-			{
-				// lea eax,[ebx-1]; cmp ebx,slot; jne +5; mov eax,8; cmp eax,8; ret  (zone 9's case)
-				const uint8_t gate[] = { 0x8D, 0x43, 0xFF, 0x83, 0xFB, static_cast<uint8_t>(settings.slot), 0x75, 0x05,
-					0xB8, 0x08, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x08, 0xC3 };
-				std::memcpy(industrialThunks + kTooltipGateThunkOffset, gate, sizeof(gate));
-			}
-		}
-		FlushInstructionCache(GetCurrentProcess(), industrialThunks, 160);
-
-		if (std::memcmp(reinterpret_cast<const void*>(kTooltipZoneSite), kTooltipZoneSiteBytes, sizeof(kTooltipZoneSiteBytes)) == 0)
-		{
-			uint8_t call[5] = { 0xE8 };
-			const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(industrialThunks + kTooltipThunkOffset)
-				- (kTooltipZoneSite + 5));
-			std::memcpy(call + 1, &rel, 4);
-			tooltipLinesPatched = WriteBytes(kTooltipZoneSite, call, sizeof(call));
-		}
-		if (std::memcmp(reinterpret_cast<const void*>(kTooltipGateSite), kTooltipGateSiteBytes, sizeof(kTooltipGateSiteBytes)) == 0)
-		{
-			uint8_t call[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
-			const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(industrialThunks + kTooltipGateThunkOffset)
-				- (kTooltipGateSite + 5));
-			std::memcpy(call + 1, &rel, 4);
-			tooltipGatePatched = WriteBytes(kTooltipGateSite, call, sizeof(call));
-		}
-
-		if (settings.zoneName)
-		{
-			const uintptr_t caseAddress = *reinterpret_cast<const uint32_t*>(kTooltipNameTable + 4 * settings.slot);
-			const auto* code = reinterpret_cast<const uint8_t*>(caseAddress);
-			if (caseAddress > kTooltipNameTable - 0x1000 && caseAddress < kTooltipNameTable
-				&& code[0] == 0x6A && code[1] == 0x01 && code[2] == 0x68)
-			{
-				tooltipNameImmediate = caseAddress + 3;
-				tooltipNameOriginal = *reinterpret_cast<const uint32_t*>(tooltipNameImmediate);
-				if (!WriteBytes(tooltipNameImmediate, &settings.zoneName, sizeof(uint32_t))) tooltipNameImmediate = 0;
-			}
-		}
+		if (!WriteThunks()) return 0;
+		tooltipLinesPatched = PatchSiteWithCall(kTooltipZoneSite, kTooltipZoneSiteBytes, industrialThunks + kTooltipThunkOffset);
+		tooltipGatePatched = PatchSiteWithCall(kTooltipGateSite, kTooltipGateSiteBytes, industrialThunks + kTooltipGateThunkOffset);
+		PatchTooltipName();
 
 		uint32_t patched = 0;
 		for (size_t i = 0; i < kIndustrialSiteCount; ++i)
 		{
-			const IndustrialSite& site = kIndustrialSites[i];
-			if (std::memcmp(reinterpret_cast<const void*>(site.address), site.original.data(), site.length) != 0) continue;
-
-			std::array<uint8_t, 18> code{};
-			std::fill(code.begin(), code.end(), static_cast<uint8_t>(0x90));
-			size_t n = 0;
-			for (; n < site.prefix; ++n) code[n] = site.original[3 + n];   // the kept instruction follows the first cmp
-			const uintptr_t callAt = site.address + n;
-			const int32_t callRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(ThunkFor(site.reg)) - (callAt + 5));
-			code[n++] = 0xE8;
-			std::memcpy(&code[n], &callRel, 4);
-			n += 4;
-			if (site.branch == 0x85)
-			{
-				const int32_t rel = static_cast<int32_t>(site.target - (site.address + n + 6));
-				code[n++] = 0x0F;
-				code[n++] = 0x85;
-				std::memcpy(&code[n], &rel, 4);
-				n += 4;
-			}
-			else
-			{
-				const int32_t rel = static_cast<int32_t>(site.target - (site.address + n + 2));
-				if (rel < -128 || rel > 127) continue;
-				code[n++] = site.branch;
-				code[n++] = static_cast<uint8_t>(static_cast<int8_t>(rel));
-			}
-			if (n > site.length) continue;
-			if (WriteBytes(site.address, code.data(), site.length))
-			{
-				industrialSitePatched[i] = true;
-				++patched;
-			}
+			industrialSitePatched[i] = PatchIndustrialSite(kIndustrialSites[i]);
+			if (industrialSitePatched[i]) ++patched;
 		}
 		return patched;
 	}
@@ -925,9 +948,10 @@ namespace
 	{
 		installAttempted = true;
 		const uint16_t version = VersionDetection::GetInstance().GetGameVersion();
-		if (version != 641)
+		if (version != kSupportedGameVersion)
 		{
-			SimLog::Write(SimLog::Level::Error, "ManufacturingZone: requires game version 641, found %u: not installed.", version);
+			SimLog::Write(SimLog::Level::Error, "ManufacturingZone: requires game version %u, found %u: not installed.",
+				kSupportedGameVersion, version);
 			return;
 		}
 		cISC4ZoneManager* const zoneManager = openedCity->GetZoneManager();
@@ -1150,7 +1174,7 @@ void ManufacturingZone::PostAppInit()
 		SimLog::Write(SimLog::Level::Info, "ManufacturingZone: disabled in SC4SIM.ini (Enabled=false).");
 		return;
 	}
-	if (VersionDetection::GetInstance().GetGameVersion() == 641)
+	if (VersionDetection::GetInstance().GetGameVersion() == kSupportedGameVersion)
 	{
 		// Zone tuning, cursor and parcels are code and data of the executable: patched once, before any city loads.
 		InstallStaticPatches();

@@ -22,8 +22,9 @@
 // exemplar (for example "Demand Simulator Update for Seaports.dat" of the Functional Seaports: 20 and 2). Swapping the
 // operands as well would cancel that correction and bring the bug back, so when the first city opens (every plugin is
 // loaded by then, and no month has been simulated yet) SC4SIM reads the exemplar the game uses, and leaves the game
-// code as it is if the values are already swapped. Confidence of this check: probable (read from the disassembly, not
-// yet measured in game).
+// code as it is if the values are already swapped.
+//
+// Confidence of the patch and of this check: probable (read from the disassembly, not yet measured in game).
 //
 // This is a different bug from the staged port upgrades (PortUpgradeFix.cpp); the two fixes work together.
 //
@@ -83,6 +84,13 @@ namespace
 	constexpr uint32_t kCheatLogIndustrialDemandValues = 0x1BAF4856;
 	constexpr const char* kCheatLogIndustrialDemandValuesName = "LogIndustrialDemandValues";
 
+	// The two FMUL instructions of EvaluateConnectionUtilization, and the offsets of the factors in the demand
+	// simulator. Source: disasm.
+	constexpr uintptr_t kIndustrialTermFmul = 0x006A4A9E;
+	constexpr uintptr_t kCommercialTermFmul = 0x006A4AB8;
+	constexpr uint32_t kCommercialFactorOffset = 0xCC;
+	constexpr uint32_t kIndustrialFactorOffset = 0xD8;
+
 	struct Site
 	{
 		const char* name;
@@ -92,8 +100,8 @@ namespace
 	};
 
 	const Site sites[] = {
-		{ "industrial", 0x006A4A9E, 0xCC, 0xD8 },
-		{ "commercial", 0x006A4AB8, 0xD8, 0xCC },
+		{ "industrial", kIndustrialTermFmul, kCommercialFactorOffset, kIndustrialFactorOffset },
+		{ "commercial", kCommercialTermFmul, kIndustrialFactorOffset, kCommercialFactorOffset },
 	};
 
 	// Who corrects the game code; decided at start, applied when the first city opens.

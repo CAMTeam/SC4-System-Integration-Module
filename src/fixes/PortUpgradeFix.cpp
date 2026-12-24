@@ -63,6 +63,8 @@ namespace
 {
 	constexpr uint16_t kSupportedGameVersion = 641;
 
+	// Source of the addresses, slot and offsets below: disasm.
+
 	// call cSC4PortDeveloper::UpgradePort (E8 rel32) in the port developer's upgrade loop.
 	constexpr uintptr_t kUpgradeCallSite = 0x006E9C0E;
 	constexpr uintptr_t kUpgradePort = 0x006E92A0;

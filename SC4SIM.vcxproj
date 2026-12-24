@@ -70,6 +70,7 @@
     <ClCompile Include="src\water\WaterBuildingOccupantFilter.cpp" />
     <ClCompile Include="src\water\WaterBuildingPropertyUtil.cpp" />
     <ClCompile Include="src\mixed\MixedOccupancy.cpp" />
+    <ClCompile Include="src\mixed\MixedOccupancyModel.cpp" />
     <ClCompile Include="src\zones\ManufacturingZone.cpp" />
     <ClCompile Include="src\fixes\TripCapacityFix.cpp" />
     <ClCompile Include="src\fixes\BudgetFixes.cpp" />
@@ -140,6 +141,7 @@
     <ClInclude Include="src\water\WaterBuildingOccupantFilter.h" />
     <ClInclude Include="src\water\WaterBuildingPropertyUtil.h" />
     <ClInclude Include="src\mixed\MixedOccupancy.h" />
+    <ClInclude Include="src\mixed\MixedOccupancyModel.h" />
     <ClInclude Include="src\zones\ManufacturingZone.h" />
     <ClInclude Include="src\fixes\TripCapacityFix.h" />
     <ClInclude Include="src\fixes\BudgetFixes.h" />

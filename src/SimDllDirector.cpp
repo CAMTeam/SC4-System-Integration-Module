@@ -100,6 +100,12 @@
 //    GetJobs declared void. Standalone DLLs detected wherever they are loaded. [DEBUG] lines only with DebugLog.
 //  * Diagnostic cheats (MixedOccupancy, IMZoneInfo, FundingResync, LogIndustrialDemandValues) only with
 //    [SC4SIM] DebugCheats=true.
+//
+// Version 1.13.1:
+//  * Seaport demand cap fix: the game code is patched when the first city opens, and only if no plugin already swaps the
+//    two factors in the demand simulator exemplar (for example "Demand Simulator Update for Seaports.dat"). With both
+//    corrections a seaport trip gave 2 of industrial cap relief again instead of 20.
+//
 // The reward creators themselves are Lua (create_reward_utilities, ...): reward scripts call them while the game
 // compiles them, before any DLL can reach the city's Lua, so they live in the SIM Lua package 0x0151A000.
 #include "SimLog.h"
@@ -315,6 +321,7 @@ public:
 			ManufacturingZone::DoMessage(message);
 			Afterlife::DoMessage(message);
 			BudgetFixes::DoMessage(message);
+			SeaportDemandCapFix::DoMessage(message);
 			UnderfundedNotices::DoMessage(message);
 		}
 		else if (type == kMsgPreCityShutdown || type == kMsgCheatIssued)

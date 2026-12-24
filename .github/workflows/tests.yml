@@ -39,6 +39,20 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" tools/afterlife-test/compare_with_lua.py \
             tools/afterlife-test/reference/AFTERLIFE.lua tools/afterlife-test/reference/PACK_CONSTANTS.lua
 
+  seaport-fix:
+    # Decisions of the seaport fixes (tools/seaport-fix-test/README.md).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and run the test
+        run: |
+          g++ -std=c++20 -Wall -Werror -I src/fixes tools/seaport-fix-test/harness.cpp -o seaport-fix-test
+          ./seaport-fix-test
+
   pr-check-script:
     # The PR checks script itself (.github/scripts/check_pr.py).
     runs-on: ubuntu-latest

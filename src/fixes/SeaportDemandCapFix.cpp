@@ -18,6 +18,13 @@
 // SC4SIM checks the six bytes of both instructions before writing and restores them when the game closes. If
 // SC4SeaportDemandCapFix.dll is installed next to SC4SIM.dll, SC4SIM leaves the patch and the cheat to it.
 //
+// Some mods correct the same bug in the data instead: they swap the two values in the demand simulator's tuning
+// exemplar (for example "Demand Simulator Update for Seaports.dat" of the Functional Seaports: 20 and 2). Swapping the
+// operands as well would cancel that correction and bring the bug back, so when the first city opens (every plugin is
+// loaded by then, and no month has been simulated yet) SC4SIM reads the exemplar the game uses, and leaves the game
+// code as it is if the values are already swapped. Confidence of this check: probable (read from the disassembly, not
+// yet measured in game).
+//
 // This is a different bug from the staged port upgrades (PortUpgradeFix.cpp); the two fixes work together.
 //
 // Cheat LogIndustrialDemandValues (same ID as the original): writes to SC4SIM.log the supply, demand and cap of the
@@ -28,19 +35,25 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "SeaportDemandCapFix.h"
+#include "SeaportFixModel.h"
 #include "SimLog.h"
 #include "VersionDetection.h"
 
+#include "cGZPersistResourceKey.h"
 #include "cIGZCheatCodeManager.h"
 #include "cIGZMessage2Standard.h"
+#include "cIGZPersistResourceManager.h"
 #include "cISC4App.h"
 #include "cISC4City.h"
 #include "cISC4Demand.h"
 #include "cISC4DemandSimulator.h"
+#include "cISCPropertyHolder.h"
+#include "cISCResExemplar.h"
 #include "cRZAutoRefCount.h"
 #include "cRZBaseString.h"
 #include "GZServPtrs.h"
 #include "SC4Percentage.h"
+#include "SCPropertyUtil.h"
 
 #include <Windows.h>
 #include <cstdint>
@@ -56,6 +69,17 @@ namespace
 {
 	constexpr uint16_t kSupportedGameVersion = 641;
 	constexpr uint32_t kMessageCheatIssued = 0x230E27AC;
+	constexpr uint32_t kMessagePostCityInit = 0x26D31EC1;
+
+	// Tuning exemplar "Demand Simulator" (SimCity_1.dat). Source: disasm, the key the game loads at 0x006A883D.
+	constexpr uint32_t kDemandTuningType = 0x6534284A;
+	constexpr uint32_t kDemandTuningGroup = 0xE7E2C2DB;
+	constexpr uint32_t kDemandTuningInstance = 0x4A1F3CE6;
+	constexpr uint32_t kPropertyCommercialSeaportFactor = 0x4A1F38C7;
+	constexpr uint32_t kPropertyIndustrialSeaportFactor = 0x4A1F38CA;
+	// What the game uses when the exemplar lacks a factor. Source: disasm, 0x006A89E6 and 0x006A8A2E.
+	constexpr SeaportFixModel::TripFactors kDefaultFactors{ 2.0f, 20.0f };
+
 	constexpr uint32_t kCheatLogIndustrialDemandValues = 0x1BAF4856;
 	constexpr const char* kCheatLogIndustrialDemandValuesName = "LogIndustrialDemandValues";
 
@@ -72,8 +96,12 @@ namespace
 		{ "commercial", 0x006A4AB8, 0xD8, 0xCC },
 	};
 
+	// Who corrects the game code; decided at start, applied when the first city opens.
+	enum class CodeFix { None, Pending, OtherDll };
+
 	bool enabled = true;
 	bool patched = false;
+	CodeFix codeFix = CodeFix::None;
 	// Sites this DLL itself rewrote: only those are ever restored, so a site another DLL fixed is never "restored".
 	bool wrote[std::size(sites)] = {};
 	bool cheatRegistered = false;
@@ -106,6 +134,27 @@ namespace
 		return code[0] == 0xD8 && code[1] == 0x8E && current == displacement;
 	}
 
+	enum class CodeState { Original, Fixed, Unknown };
+
+	// Fixed only when both terms are; one fixed and one original counts as Original (PatchCode completes it).
+	CodeState ReadCodeState()
+	{
+		CodeState state = CodeState::Fixed;
+		for (const Site& site : sites)
+		{
+			if (SiteHas(site, site.fixed)) continue;
+			state = CodeState::Original;
+			if (!SiteHas(site, site.original))
+			{
+				SimLog::Write(SimLog::Level::Warning,
+					"SeaportDemandCapFix: the %s seaport term at 0x%08X is not the expected code (another DLL?): not patched.",
+					site.name, static_cast<unsigned>(site.instruction));
+				return CodeState::Unknown;
+			}
+		}
+		return state;
+	}
+
 	bool WriteDisplacement(const Site& site, uint32_t displacement)
 	{
 		void* address = reinterpret_cast<void*>(site.instruction + 2);
@@ -116,6 +165,88 @@ namespace
 		DWORD ignored = 0;
 		VirtualProtect(address, sizeof(displacement), oldProtect, &ignored);
 		return true;
+	}
+
+	SeaportFixModel::TripFactors ReadFactors()
+	{
+		SeaportFixModel::TripFactors factors = kDefaultFactors;
+		cIGZPersistResourceManagerPtr resources;
+		cRZAutoRefCount<cISCResExemplar> exemplar;
+		const cGZPersistResourceKey key(kDemandTuningType, kDemandTuningGroup, kDemandTuningInstance);
+		if (resources && resources->GetResource(key, GZIID_cISCResExemplar, exemplar.AsPPVoid(), 0, nullptr) && exemplar)
+		{
+			const cISCPropertyHolder* const holder = exemplar->AsISCPropertyHolder();
+			float value = 0.0f;
+			if (SCPropertyUtil::GetPropertyValue(holder, kPropertyCommercialSeaportFactor, value)) factors.commercial = value;
+			if (SCPropertyUtil::GetPropertyValue(holder, kPropertyIndustrialSeaportFactor, value)) factors.industrial = value;
+		}
+		else
+		{
+			SimLog::Write(SimLog::Level::Warning,
+				"SeaportDemandCapFix: demand simulator tuning exemplar not readable, stock factors assumed.");
+		}
+		return factors;
+	}
+
+	// All sites or none: if a write fails, the sites already written are put back.
+	void PatchCode()
+	{
+		patched = true;
+		for (size_t i = 0; i < std::size(sites) && patched; ++i)
+		{
+			if (SiteHas(sites[i], sites[i].fixed)) continue;
+			wrote[i] = WriteDisplacement(sites[i], sites[i].fixed);
+			patched = wrote[i];
+		}
+		if (!patched)
+		{
+			for (size_t i = 0; i < std::size(sites); ++i)
+			{
+				if (wrote[i] && SiteHas(sites[i], sites[i].fixed)) WriteDisplacement(sites[i], sites[i].original);
+				wrote[i] = false;
+			}
+		}
+		SimLog::Write(patched ? SimLog::Level::Info : SimLog::Level::Error, patched
+			? "SeaportDemandCapFix: seaport trips use the industrial factor for industrial relief and the commercial factor for commercial relief "
+			  "(port of sc4-seaport-demand-cap-fix by Nicholas Hayes)."
+			: "SeaportDemandCapFix: could not patch the seaport terms.");
+	}
+
+	void ApplyAtFirstCity()
+	{
+		CodeFix fix = codeFix;
+		codeFix = CodeFix::None; // the plugins do not change while the game runs: decide once
+		if (fix == CodeFix::None) return;
+		if (fix == CodeFix::Pending)
+		{
+			// Another DLL may have patched the code since PostAppInit.
+			const CodeState state = ReadCodeState();
+			if (state == CodeState::Unknown) return;
+			if (state == CodeState::Fixed) fix = CodeFix::OtherDll;
+		}
+
+		const SeaportFixModel::TripFactors factors = ReadFactors();
+		const bool dataCorrected = SeaportFixModel::DataCorrectsSwap(factors);
+		SimLog::Write(SimLog::Level::Info, "SeaportDemandCapFix: tuning exemplar factors: commercial %.2f, industrial %.2f.",
+			static_cast<double>(factors.commercial), static_cast<double>(factors.industrial));
+		if (fix == CodeFix::OtherDll)
+		{
+			if (dataCorrected && ReadCodeState() == CodeState::Fixed)
+			{
+				SimLog::Write(SimLog::Level::Warning,
+					"SeaportDemandCapFix: another DLL fixes the game code and a plugin also swaps the two factors in the demand "
+					"simulator exemplar: the two corrections cancel out. Remove that plugin or the DLL.");
+			}
+			return;
+		}
+		if (dataCorrected)
+		{
+			SimLog::Write(SimLog::Level::Info,
+				"SeaportDemandCapFix: a plugin already corrects the bug in the demand simulator exemplar (factors swapped): "
+				"game code left as it is.");
+			return;
+		}
+		PatchCode();
 	}
 
 	void LogDemand(cISC4DemandSimulator* demandSimulator, uint32_t id, uint32_t index, const char* label)
@@ -169,60 +300,31 @@ void SeaportDemandCapFix::PostAppInit()
 		SimLog::Write(SimLog::Level::Info, "SeaportDemandCapFix: disabled in SC4SIM.ini ([GameFixes] SeaportDemandCapFix=false).");
 		return;
 	}
-	if (GetModuleHandleW(L"SC4SeaportDemandCapFix.dll") != nullptr)
-	{
-		// Loaded from anywhere in the Plugins folder (the game scans it recursively), not only next to SC4SIM.dll.
-		SimLog::Write(SimLog::Level::Warning,
-			"SeaportDemandCapFix: SC4SeaportDemandCapFix.dll is loaded (somewhere in the Plugins folder); the standalone DLL "
-			"applies the patch and the cheat. Remove it to use the SC4SIM version.");
-		return;
-	}
 	const uint16_t version = VersionDetection::GetInstance().GetGameVersion();
 	if (version != kSupportedGameVersion)
 	{
 		SimLog::Write(SimLog::Level::Warning, "SeaportDemandCapFix: game version %u, the fix needs 1.1.641: not installed.", version);
 		return;
 	}
-
-	bool alreadyFixed = true;
-	for (const Site& site : sites)
+	if (GetModuleHandleW(L"SC4SeaportDemandCapFix.dll") != nullptr)
 	{
-		if (SiteHas(site, site.fixed)) continue;
-		alreadyFixed = false;
-		if (!SiteHas(site, site.original))
-		{
-			SimLog::Write(SimLog::Level::Warning,
-				"SeaportDemandCapFix: the %s seaport term at 0x%08X is not the expected code (another DLL?): not patched.",
-				site.name, static_cast<unsigned>(site.instruction));
-			return;
-		}
+		// Loaded from anywhere in the Plugins folder (the game scans it recursively), not only next to SC4SIM.dll.
+		SimLog::Write(SimLog::Level::Warning,
+			"SeaportDemandCapFix: SC4SeaportDemandCapFix.dll is loaded (somewhere in the Plugins folder); the standalone DLL "
+			"applies the patch and the cheat. Remove it to use the SC4SIM version.");
+		codeFix = CodeFix::OtherDll;
+		return;
 	}
-	if (alreadyFixed)
+	const CodeState state = ReadCodeState();
+	if (state == CodeState::Unknown) return;
+	if (state == CodeState::Fixed)
 	{
 		SimLog::Write(SimLog::Level::Info, "SeaportDemandCapFix: the seaport terms are already fixed by another DLL: left as they are.");
+		codeFix = CodeFix::OtherDll;
 		return;
 	}
 
-	// All sites or none: if a write fails, the sites already written are put back.
-	patched = true;
-	for (size_t i = 0; i < std::size(sites) && patched; ++i)
-	{
-		if (SiteHas(sites[i], sites[i].fixed)) continue;
-		wrote[i] = WriteDisplacement(sites[i], sites[i].fixed);
-		patched = wrote[i];
-	}
-	if (!patched)
-	{
-		for (size_t i = 0; i < std::size(sites); ++i)
-		{
-			if (wrote[i] && SiteHas(sites[i], sites[i].fixed)) WriteDisplacement(sites[i], sites[i].original);
-			wrote[i] = false;
-		}
-	}
-	SimLog::Write(patched ? SimLog::Level::Info : SimLog::Level::Error, patched
-		? "SeaportDemandCapFix: seaport trips use the industrial factor for industrial relief and the commercial factor for commercial relief "
-		  "(port of sc4-seaport-demand-cap-fix by Nicholas Hayes)."
-		: "SeaportDemandCapFix: could not patch the seaport terms.");
+	codeFix = CodeFix::Pending;
 
 	cISC4AppPtr app;
 	cIGZCheatCodeManager* cheats = app ? app->GetCheatCodeManager() : nullptr;
@@ -258,6 +360,11 @@ void SeaportDemandCapFix::PostAppShutdown()
 
 void SeaportDemandCapFix::DoMessage(cIGZMessage2* message)
 {
+	if (message->GetType() == kMessagePostCityInit)
+	{
+		ApplyAtFirstCity();
+		return;
+	}
 	if (message->GetType() != kMessageCheatIssued || !cheatRegistered) return;
 	auto* standardMessage = static_cast<cIGZMessage2Standard*>(message);
 	if (static_cast<uint32_t>(standardMessage->GetData1()) == kCheatLogIndustrialDemandValues)

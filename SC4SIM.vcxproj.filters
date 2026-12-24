@@ -83,6 +83,7 @@
     <ClInclude Include="src\fixes\BudgetFixes.h"><Filter>Fixes</Filter></ClInclude>
     <ClInclude Include="src\fixes\PortUpgradeFix.h"><Filter>Fixes</Filter></ClInclude>
     <ClInclude Include="src\fixes\SeaportDemandCapFix.h"><Filter>Fixes</Filter></ClInclude>
+    <ClInclude Include="src\fixes\SeaportFixModel.h"><Filter>Fixes</Filter></ClInclude>
     <ClInclude Include="src\advisors\UnderfundedNotices.h"><Filter>Advisors</Filter></ClInclude>
     <ClInclude Include="src\afterlife\Afterlife.h"><Filter>Afterlife</Filter></ClInclude>
     <ClInclude Include="src\afterlife\AfterlifeModel.h"><Filter>Afterlife</Filter></ClInclude>

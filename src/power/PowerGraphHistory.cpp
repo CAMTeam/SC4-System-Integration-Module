@@ -280,6 +280,74 @@ namespace
 		return true;
 	}
 
+	using ClassTotals = std::array<uint64_t, ClassCount>;
+
+	// Current output of the plants, by energy class.
+	ClassTotals SumProduction(cISC4PowerSimulator* power, const std::vector<cISC4Occupant*>& plants)
+	{
+		ClassTotals totals{};
+		for (cISC4Occupant* const plant : plants)
+		{
+			const EnergyClass energyClass = ClassOf(plant->AsPropertyHolder());
+			if (energyClass == None) continue;
+			uint32_t produced = 0;
+			uint32_t used = 0;
+			power->GetOccupantPowerProduced(plant, produced, used); // leaves both 0 without Power Generated
+			totals[energyClass] += produced;
+		}
+		return totals;
+	}
+
+	void RecordClasses(cISC4HistoryWarehouse* history, const ClassTotals& totals)
+	{
+		for (size_t i = 0; i < kClasses.size(); ++i)
+		{
+			const int32_t value = totals[i] > 0x7FFFFFFFull ? 0x7FFFFFFF : static_cast<int32_t>(totals[i]);
+			history->RecordHistoryData(kClasses[i].historyType, value);
+		}
+	}
+
+	// Power Grid graph: NEON's figures when it is installed, else the production by load class.
+	void RecordGrid(cISC4HistoryWarehouse* history, cISC4City* city, const ClassTotals& totals)
+	{
+		NeonGrid grid;
+		const bool hasNeon = ReadNeon(city, grid);
+		if (!hasNeon)
+		{
+			std::array<uint64_t, 3> loads{};
+			for (size_t i = 0; i < kClasses.size(); ++i) loads[kLoadOfClass[i]] += totals[i];
+			grid.baseProduced = static_cast<double>(loads[BaseLoad]);
+			grid.intermediateProduced = static_cast<double>(loads[IntermediateLoad]);
+			grid.peakProduced = static_cast<double>(loads[PeakLoad]);
+		}
+		history->RecordHistoryData(PowerGraphHistory::kHistoryBaseLoad, ClampHistory(grid.baseProduced));
+		history->RecordHistoryData(PowerGraphHistory::kHistoryIntermediateLoad, ClampHistory(grid.intermediateProduced));
+		history->RecordHistoryData(PowerGraphHistory::kHistoryPeakLoad, ClampHistory(grid.peakProduced));
+		if (hasNeon)
+		{
+			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonBaseUsed, ClampHistory(grid.baseUsed));
+			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonIntermediateUsed, ClampHistory(grid.intermediateUsed));
+			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonPeakUsed, ClampHistory(grid.peakUsed));
+			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonPeakShortage, ClampHistory(grid.peakShortage));
+			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonTransmissionFree, ClampHistory(grid.transmissionFree));
+			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonDistributionFree, ClampHistory(grid.distributionFree));
+			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonTransformerFree, ClampHistory(grid.transformerFree));
+		}
+		SimLog::Write(SimLog::Level::Debug, "PowerGraph: grid %s; base %.0f, intermediate %.0f, peak %.0f.",
+			hasNeon ? "from NEON" : "from the plants", grid.baseProduced, grid.intermediateProduced, grid.peakProduced);
+	}
+
+	void LogClasses(size_t plants, const ClassTotals& totals)
+	{
+		SimLog::Write(SimLog::Level::Debug,
+			"PowerGraph: %u plants; coal %llu, oil %llu, gas %llu, fission %llu, fusion %llu, solar %llu, wind %llu, "
+			"geothermal %llu, hydro %llu, tidal %llu, microwave %llu, biomass %llu, generators %llu, waste to energy %llu.",
+			static_cast<unsigned>(plants), totals[Coal], totals[Oil], totals[NaturalGas],
+			totals[NuclearFission], totals[NuclearFusion], totals[Solar], totals[Wind], totals[Geothermal],
+			totals[Hydroelectric], totals[Tidal], totals[Microwave], totals[Biomass], totals[ElectricGenerator],
+			totals[WasteToEnergy]);
+	}
+
 	void RecordMonth()
 	{
 		cISC4AppPtr app;
@@ -293,61 +361,10 @@ namespace
 		PowerBuildingFilter filter;
 		occupants->IterateOccupants(CollectPlant, &iteration, nullptr, nullptr, &filter);
 
-		std::array<uint64_t, ClassCount> totals{};
-		for (cISC4Occupant* const plant : iteration.plants)
-		{
-			const EnergyClass energyClass = ClassOf(plant->AsPropertyHolder());
-			if (energyClass == None) continue;
-			uint32_t produced = 0;
-			uint32_t used = 0;
-			power->GetOccupantPowerProduced(plant, produced, used); // leaves both 0 without Power Generated
-			totals[energyClass] += produced;
-		}
-
-		for (size_t i = 0; i < kClasses.size(); ++i)
-		{
-			const int32_t value = totals[i] > 0x7FFFFFFFull ? 0x7FFFFFFF : static_cast<int32_t>(totals[i]);
-			history->RecordHistoryData(kClasses[i].historyType, value);
-		}
-
-		// Power Grid graph.
-		std::array<uint64_t, 3> loads{};
-		for (size_t i = 0; i < kClasses.size(); ++i) loads[kLoadOfClass[i]] += totals[i];
-		NeonGrid neon;
-		const bool hasNeon = ReadNeon(city, neon);
-		if (hasNeon)
-		{
-			history->RecordHistoryData(PowerGraphHistory::kHistoryBaseLoad, ClampHistory(neon.baseProduced));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryIntermediateLoad, ClampHistory(neon.intermediateProduced));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryPeakLoad, ClampHistory(neon.peakProduced));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonBaseUsed, ClampHistory(neon.baseUsed));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonIntermediateUsed, ClampHistory(neon.intermediateUsed));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonPeakUsed, ClampHistory(neon.peakUsed));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonPeakShortage, ClampHistory(neon.peakShortage));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonTransmissionFree, ClampHistory(neon.transmissionFree));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonDistributionFree, ClampHistory(neon.distributionFree));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryNeonTransformerFree, ClampHistory(neon.transformerFree));
-		}
-		else
-		{
-			history->RecordHistoryData(PowerGraphHistory::kHistoryBaseLoad, ClampHistory(static_cast<double>(loads[BaseLoad])));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryIntermediateLoad,
-				ClampHistory(static_cast<double>(loads[IntermediateLoad])));
-			history->RecordHistoryData(PowerGraphHistory::kHistoryPeakLoad, ClampHistory(static_cast<double>(loads[PeakLoad])));
-		}
-		SimLog::Write(SimLog::Level::Debug, "PowerGraph: grid %s; base %.0f, intermediate %.0f, peak %.0f.",
-			hasNeon ? "from NEON" : "from the plants",
-			hasNeon ? neon.baseProduced : static_cast<double>(loads[BaseLoad]),
-			hasNeon ? neon.intermediateProduced : static_cast<double>(loads[IntermediateLoad]),
-			hasNeon ? neon.peakProduced : static_cast<double>(loads[PeakLoad]));
-
-		SimLog::Write(SimLog::Level::Debug,
-			"PowerGraph: %u plants; coal %llu, oil %llu, gas %llu, fission %llu, fusion %llu, solar %llu, wind %llu, "
-			"geothermal %llu, hydro %llu, tidal %llu, microwave %llu, biomass %llu, generators %llu, waste to energy %llu.",
-			static_cast<unsigned>(iteration.plants.size()), totals[Coal], totals[Oil], totals[NaturalGas],
-			totals[NuclearFission], totals[NuclearFusion], totals[Solar], totals[Wind], totals[Geothermal],
-			totals[Hydroelectric], totals[Tidal], totals[Microwave], totals[Biomass], totals[ElectricGenerator],
-			totals[WasteToEnergy]);
+		const ClassTotals totals = SumProduction(power, iteration.plants);
+		RecordClasses(history, totals);
+		RecordGrid(history, city, totals);
+		LogClasses(iteration.plants.size(), totals);
 	}
 }
 

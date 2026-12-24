@@ -17,6 +17,7 @@
 //  * the game version comes from the shared VersionDetection (src/powerpoles).
 // The behaviour (query dialog efficiency meter, hover tool tip, monthly check of fresh/salt water pumps,
 // ScanPumps cheat) is unchanged.
+// Confidence of the query hook: probable (ported; both table entries read from the disassembly).
 //
 ////////////////////////////////////////////////////////////////////////////
 
@@ -74,10 +75,14 @@ namespace
 	typedef bool(__cdecl* pfn_SetPerformanceMeterValue)(cIGZWin*, uint32_t, float);
 	pfn_SetPerformanceMeterValue SetPerformanceMeterValue = nullptr;
 
+	constexpr uint16_t kSupportedGameVersion = 641;
+
 	// The query control function table at 0x00A92488 holds SetOrGetWaterBuildingEfficiency (0x004C42F0) in two
 	// entries: 0x3A (0x00A92570) and 0x6D (0x00A9263C). Both are patched, or the second control keeps the vanilla
 	// meter (the upstream mod patches only 0x3A).
+	// Source: disasm.
 	constexpr std::array<uintptr_t, 2> kJumpTableEntries641 = { 0xA92570, 0xA9263C };
+	// The game's own handler of both entries, and the function that draws a meter. Source: sc4-advanced-water-management.
 	constexpr uintptr_t kSetOrGetWaterBuildingEfficiency641 = 0x4C42F0;
 	constexpr uintptr_t kSetPerformanceMeterValue641 = 0x4C3CA0;
 	bool queryHookInstalled = false;
@@ -138,9 +143,10 @@ namespace
 	void InstallQueryHook()
 	{
 		const uint16_t gameVersion = VersionDetection::GetInstance().GetGameVersion();
-		if (gameVersion != 641)
+		if (gameVersion != kSupportedGameVersion)
 		{
-			LOG_ERROR("AdvancedWater: the water building query UI hook requires game version 641, found {}.", gameVersion);
+			LOG_ERROR("AdvancedWater: the water building query UI hook requires game version {}, found {}.",
+				kSupportedGameVersion, gameVersion);
 			return;
 		}
 

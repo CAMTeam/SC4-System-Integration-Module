@@ -27,6 +27,7 @@
 #include "WaterGraphHistory.h"
 #include "SimLog.h"
 #include "WaterBuildingOccupantFilter.h"
+#include "WaterBuildingPropertyUtil.h"
 
 #include <limits> // before cISC4PlumbingSimulator.h: its ilist allocator uses std::numeric_limits
 #include "cIGZMessage2Standard.h"
@@ -119,6 +120,73 @@ namespace
 		return value > 0x7FFFFFFFull ? 0x7FFFFFFF : static_cast<int32_t>(value);
 	}
 
+	using WaterBuildingPropertyUtil::WaterSource;
+
+	struct WaterTotals
+	{
+		uint64_t aquifer = 0, fresh = 0, salt = 0;
+		uint64_t sewageOutput = 0, treatmentCapacity = 0;
+
+		uint64_t Treated(uint64_t wastewater) const { return std::min(treatmentCapacity, wastewater); }
+		uint64_t Recycled(uint64_t wastewater) const { return std::min(sewageOutput, wastewater); }
+	};
+
+	WaterTotals SumBuildings(cISC4PlumbingSimulator* plumbing, const std::vector<cISC4Occupant*>& buildings)
+	{
+		WaterTotals totals;
+		for (cISC4Occupant* const building : buildings)
+		{
+			cISCPropertyHolder* const holder = building->AsPropertyHolder();
+			const bool sewagePlant = building->IsOccupantGroup(kOccupantGroupSewagePlant);
+			uint32_t waterProduced = 0;
+			if (ReadNumber(holder, kPropWaterProduced, waterProduced) && waterProduced > 0)
+			{
+				const uint64_t output = plumbing->GetWaterProduction(building);
+				uint32_t source = static_cast<uint32_t>(WaterSource::Aquifer); // without the property
+				ReadNumber(holder, kPropWaterSource, source);
+				if (sewagePlant) totals.sewageOutput += output;
+				else if (source == static_cast<uint32_t>(WaterSource::FreshWater)) totals.fresh += output;
+				else if (source == static_cast<uint32_t>(WaterSource::SaltWater)) totals.salt += output;
+				else totals.aquifer += output;
+			}
+			else if (!sewagePlant && building->IsOccupantGroup(kOccupantGroupTreatment))
+			{
+				totals.treatmentCapacity += TreatmentCapacity(holder);
+			}
+		}
+		return totals;
+	}
+
+	uint64_t NotNegative(int64_t value)
+	{
+		return value > 0 ? static_cast<uint64_t>(value) : 0;
+	}
+
+	// Water graph.
+	void RecordWater(cISC4HistoryWarehouse* history, const WaterTotals& totals, uint64_t wastewater)
+	{
+		history->RecordHistoryData(WaterGraphHistory::kHistoryAquifer, Clamp(totals.aquifer));
+		history->RecordHistoryData(WaterGraphHistory::kHistoryFreshWater, Clamp(totals.fresh));
+		history->RecordHistoryData(WaterGraphHistory::kHistorySaltWater, Clamp(totals.salt));
+		history->RecordHistoryData(WaterGraphHistory::kHistoryWastewaterProduced, Clamp(wastewater));
+		history->RecordHistoryData(WaterGraphHistory::kHistoryWastewaterTreated, Clamp(totals.Treated(wastewater)));
+		history->RecordHistoryData(WaterGraphHistory::kHistoryWastewaterRecycled, Clamp(totals.Recycled(wastewater)));
+	}
+
+	// Water Grid graph.
+	void RecordGrid(cISC4HistoryWarehouse* history, cISC4PlumbingSimulator* plumbing, int64_t consumed)
+	{
+		const int64_t capacity = plumbing->GetWaterProductionCapacity();
+		const int64_t demand = plumbing->GetWaterDemand();
+		history->RecordHistoryData(WaterGraphHistory::kHistoryBurstPipes, Clamp(plumbing->GetNumBurstPipes()));
+		history->RecordHistoryData(WaterGraphHistory::kHistoryWaterSources, Clamp(plumbing->GetNumWaterSources()));
+		history->RecordHistoryData(WaterGraphHistory::kHistoryPollutedSources, Clamp(plumbing->GetNumPollutedWaterSources()));
+		history->RecordHistoryData(WaterGraphHistory::kHistoryWaterDemand, Clamp(NotNegative(demand)));
+		history->RecordHistoryData(WaterGraphHistory::kHistoryWaterSurplus, Clamp(NotNegative(capacity - consumed)));
+		SimLog::Write(SimLog::Level::Debug, "WaterGraph: grid: demand %lld, capacity %lld, %u burst pipes, %u sources (%u polluted).",
+			demand, capacity, plumbing->GetNumBurstPipes(), plumbing->GetNumWaterSources(), plumbing->GetNumPollutedWaterSources());
+	}
+
 	void RecordMonth()
 	{
 		cISC4AppPtr app;
@@ -133,57 +201,16 @@ namespace
 		filter.AddRef();
 		occupants->IterateOccupants(CollectBuilding, &iteration, nullptr, nullptr, &filter);
 
-		uint64_t aquifer = 0, fresh = 0, salt = 0, sewageOutput = 0, treatmentCapacity = 0;
-		for (cISC4Occupant* const building : iteration.buildings)
-		{
-			cISCPropertyHolder* const holder = building->AsPropertyHolder();
-			const bool sewagePlant = building->IsOccupantGroup(kOccupantGroupSewagePlant);
-			uint32_t waterProduced = 0;
-			if (ReadNumber(holder, kPropWaterProduced, waterProduced) && waterProduced > 0)
-			{
-				const uint64_t output = plumbing->GetWaterProduction(building);
-				uint32_t source = 2;
-				ReadNumber(holder, kPropWaterSource, source);
-				if (sewagePlant) sewageOutput += output;
-				else if (source == 0) fresh += output;
-				else if (source == 1) salt += output;
-				else aquifer += output;
-			}
-			else if (!sewagePlant && building->IsOccupantGroup(kOccupantGroupTreatment))
-			{
-				treatmentCapacity += TreatmentCapacity(holder);
-			}
-		}
-
-		const int64_t consumedSigned = plumbing->GetWaterConsumed();
-		const uint64_t wastewater = consumedSigned > 0 ? static_cast<uint64_t>(consumedSigned) : 0;
-		const uint64_t recycled = std::min(sewageOutput, wastewater);
-		const uint64_t treated = std::min(treatmentCapacity, wastewater);
-
-		history->RecordHistoryData(WaterGraphHistory::kHistoryAquifer, Clamp(aquifer));
-		history->RecordHistoryData(WaterGraphHistory::kHistoryFreshWater, Clamp(fresh));
-		history->RecordHistoryData(WaterGraphHistory::kHistorySaltWater, Clamp(salt));
-		history->RecordHistoryData(WaterGraphHistory::kHistoryWastewaterProduced, Clamp(wastewater));
-		history->RecordHistoryData(WaterGraphHistory::kHistoryWastewaterTreated, Clamp(treated));
-		history->RecordHistoryData(WaterGraphHistory::kHistoryWastewaterRecycled, Clamp(recycled));
-
-		// Water Grid graph.
-		const int64_t capacity = plumbing->GetWaterProductionCapacity();
-		const int64_t demand = plumbing->GetWaterDemand();
-		const int64_t surplus = capacity - consumedSigned;
-		history->RecordHistoryData(WaterGraphHistory::kHistoryBurstPipes, Clamp(plumbing->GetNumBurstPipes()));
-		history->RecordHistoryData(WaterGraphHistory::kHistoryWaterSources, Clamp(plumbing->GetNumWaterSources()));
-		history->RecordHistoryData(WaterGraphHistory::kHistoryPollutedSources, Clamp(plumbing->GetNumPollutedWaterSources()));
-		history->RecordHistoryData(WaterGraphHistory::kHistoryWaterDemand, Clamp(demand > 0 ? static_cast<uint64_t>(demand) : 0));
-		history->RecordHistoryData(WaterGraphHistory::kHistoryWaterSurplus, Clamp(surplus > 0 ? static_cast<uint64_t>(surplus) : 0));
-		SimLog::Write(SimLog::Level::Debug, "WaterGraph: grid: demand %lld, capacity %lld, %u burst pipes, %u sources (%u polluted).",
-			demand, capacity, plumbing->GetNumBurstPipes(), plumbing->GetNumWaterSources(), plumbing->GetNumPollutedWaterSources());
-
+		const WaterTotals totals = SumBuildings(plumbing, iteration.buildings);
+		const int64_t consumed = plumbing->GetWaterConsumed();
+		const uint64_t wastewater = NotNegative(consumed);
+		RecordWater(history, totals, wastewater);
+		RecordGrid(history, plumbing, consumed);
 		SimLog::Write(SimLog::Level::Debug,
 			"WaterGraph: %u water buildings; aquifer %llu, fresh %llu, salt %llu; wastewater %llu, treated %llu "
 			"(capacity %llu), recycled %llu.",
-			static_cast<unsigned>(iteration.buildings.size()), aquifer, fresh, salt, wastewater, treated,
-			treatmentCapacity, recycled);
+			static_cast<unsigned>(iteration.buildings.size()), totals.aquifer, totals.fresh, totals.salt, wastewater,
+			totals.Treated(wastewater), totals.treatmentCapacity, totals.Recycled(wastewater));
 	}
 }
 

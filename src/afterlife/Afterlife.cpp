@@ -59,6 +59,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 EXTERN_C IMAGE_DOS_HEADER __ImageBase;
@@ -86,6 +87,8 @@ namespace
 	constexpr uint32_t kResidentialTuningInstance = 0x69189C84;
 	constexpr uint32_t kPropertyResetAge = 0xCA027307;
 	constexpr int kDefaultResetAge = 40;
+
+	constexpr uint16_t kSupportedGameVersion = 641;
 
 	bool enabled = true;
 	Afterlife::State state;
@@ -534,12 +537,88 @@ namespace
 	} tracts;
 
 	using PopulationGrid = cISC4SimGrid<uint16_t>;
-	// cSC4ResidentialSimulator::GetPopulationGrids (0x006F7340) returns void (stores and AddRefs the three pointers,
-	// EAX left as the last AddRef's count): success is judged by the three pointers alone.
+	// Raw call because gzcom-dll declares the second and third arguments as plain pointers (to be corrected in
+	// SC4SDK/gzcom-dll). cSC4ResidentialSimulator::GetPopulationGrids (0x006F7340, source: disasm) returns void (stores
+	// and AddRefs the three pointers, EAX left as the last AddRef's count): success is judged by the three pointers alone.
 	using GetPopulationGridsFn = void(__thiscall*)(cISC4ResidentialSimulator*, PopulationGrid**, PopulationGrid**, PopulationGrid**);
 	constexpr int kGetPopulationGridsSlot = 25; // checked in 1.1.641: three out pointers, each AddRef'd
 
 	bool loggedGrids = false;
+
+	// The game's grids for one reading: average age, and residents of each wealth. References are released at the end.
+	struct TractGrids
+	{
+		cISC4SimGrid<uint8_t>* age = nullptr; // not AddRef'd
+		PopulationGrid* population[3]{};      // AddRef'd by the game
+
+		explicit TractGrids(cISC4ResidentialSimulator* sim)
+			// slot 41 returns the age grid itself (no AddRef); gzcom-dll declares it as int32_t.
+			: age(reinterpret_cast<cISC4SimGrid<uint8_t>*>(static_cast<intptr_t>(sim->GetAverageAgeMap())))
+		{
+			const auto getGrids = reinterpret_cast<GetPopulationGridsFn>((*reinterpret_cast<void***>(sim))[kGetPopulationGridsSlot]);
+			if (age) getGrids(sim, &population[0], &population[1], &population[2]);
+		}
+		~TractGrids()
+		{
+			for (PopulationGrid* grid : population) if (grid) grid->Release();
+		}
+		TractGrids(const TractGrids&) = delete;
+		TractGrids& operator=(const TractGrids&) = delete;
+
+		bool Complete() const { return age && population[0] && population[1] && population[2]; }
+
+		// The population grids have the tracts of the age grid, so a tract can be read directly.
+		bool SameTracts() const
+		{
+			return population[0]->GetTractShift() == age->GetTractShift() && population[0]->GetTractCountX() == age->GetTractCountX()
+				&& population[0]->GetTractCountZ() == age->GetTractCountZ();
+		}
+	};
+
+	// Resizes last month's memory if it does not fit the city. True if it held last month's ages.
+	bool PrepareTractMemory(int32_t countX, int32_t countZ)
+	{
+		if (settings.deathWaves && tracts.valid && tracts.countX == countX && tracts.countZ == countZ) return true;
+		const size_t count = static_cast<size_t>(countX) * static_cast<size_t>(countZ);
+		tracts.countX = countX;
+		tracts.countZ = countZ;
+		tracts.age.assign(count, 0);
+		tracts.monthsSinceChronic.assign(count, 0xFFFF);
+		return false;
+	}
+
+	enum class TractReset { None, OldAge, Premature };
+
+	// Whether the generation of a tract whose age is now the reset age died this month.
+	//
+	// DoPopulationChange (0x006FA450) adds 1 to the age in December (0x006FAA9F), averages it with the newcomers' age,
+	// and only then resets it to the reset age when it exceeds the life expectancy (0x006FAB61). Ageing from 39 and
+	// averaging also land on 40 without anyone dying, so landing on the reset age is not enough: a real reset comes down
+	// from an age above the reset age that had reached the life expectancy (one year below it, for the December step).
+	// With a life expectancy below the reset age every age resets, on every monthly visit, so landing on it there is
+	// always a reset (the chronic case: illness, pollution); it counts once per CHRONIC_RESET_INTERVAL_MONTHS.
+	// `monthsSinceChronic` is the tract's counter: a chronic reset that counts sets it back to 0.
+	TractReset ClassifyReset(uint8_t previous, int32_t lifeExpectancy, uint16_t& monthsSinceChronic)
+	{
+		const bool transition = previous != settings.resetAge;
+		if (lifeExpectancy >= settings.resetAge)
+		{
+			const bool oldAge = transition && previous > settings.resetAge && previous + 1 >= lifeExpectancy;
+			return oldAge ? TractReset::OldAge : TractReset::None;
+		}
+		if (!transition && monthsSinceChronic < settings.chronicIntervalMonths) return TractReset::None;
+		monthsSinceChronic = 0;
+		return TractReset::Premature;
+	}
+
+	void LogGridsOnce(const TractGrids& grids)
+	{
+		if (loggedGrids) return;
+		loggedGrids = true;
+		SimLog::Write(SimLog::Level::Info, "Afterlife: age grid %dx%d tracts of %d cells, population grid tract size %d, reset age %d.",
+			grids.age->GetTractCountX(), grids.age->GetTractCountZ(), 1 << grids.age->GetTractShift(),
+			grids.population[0]->GetTractSize(), settings.resetAge);
+	}
 
 	// Also fills `grid` (residents per tract, for deathcare) and `waveTract` (the tract index of each wave).
 	std::vector<Afterlife::DeathWave> FindDeathWaves(cISC4City* city, uint32_t& resetTracts, Deathcare::TractGrid& grid,
@@ -551,106 +630,54 @@ namespace
 		waveTract.clear();
 		cISC4ResidentialSimulator* const sim = city ? city->GetResidentialSimulator() : nullptr;
 		// The grid getters are raw vtable slots checked on 1.1.641 only.
-		if (!sim || (!settings.deathWaves && !Deathcare::Enabled()) || VersionDetection::GetInstance().GetGameVersion() != 641)
+		if (!sim || (!settings.deathWaves && !Deathcare::Enabled())
+			|| VersionDetection::GetInstance().GetGameVersion() != kSupportedGameVersion)
 		{
 			return waves;
 		}
-		// slot 41 returns the age grid itself (no AddRef); gzcom-dll declares it as int32_t.
-		auto* const ageGrid = reinterpret_cast<cISC4SimGrid<uint8_t>*>(static_cast<intptr_t>(sim->GetAverageAgeMap()));
-		PopulationGrid* population[3]{};
-		const auto getGrids = reinterpret_cast<GetPopulationGridsFn>((*reinterpret_cast<void***>(sim))[kGetPopulationGridsSlot]);
-		if (ageGrid) getGrids(sim, &population[0], &population[1], &population[2]);
-		if (!ageGrid || !population[0] || !population[1] || !population[2])
-		{
-			for (PopulationGrid* populationGrid : population) if (populationGrid) populationGrid->Release();
-			return waves;
-		}
+		const TractGrids grids(sim);
+		if (!grids.Complete()) return waves;
+		LogGridsOnce(grids);
 
-		const int32_t countX = ageGrid->GetTractCountX(), countZ = ageGrid->GetTractCountZ();
-		const int32_t shift = ageGrid->GetTractShift();
-		const bool sameTracts = population[0]->GetTractShift() == shift && population[0]->GetTractCountX() == countX
-			&& population[0]->GetTractCountZ() == countZ;
-		if (!loggedGrids)
-		{
-			loggedGrids = true;
-			SimLog::Write(SimLog::Level::Info, "Afterlife: age grid %dx%d tracts of %d cells, population grid tract size %d, reset age %d.",
-				countX, countZ, 1 << shift, population[0]->GetTractSize(), settings.resetAge);
-		}
+		const bool sameTracts = grids.SameTracts();
+		grid.countX = grids.age->GetTractCountX();
+		grid.countZ = grids.age->GetTractCountZ();
+		grid.shift = grids.age->GetTractShift();
+		grid.population.assign(static_cast<size_t>(grid.countX) * static_cast<size_t>(grid.countZ), 0.0);
+		const bool comparable = PrepareTractMemory(grid.countX, grid.countZ);
 
-		const size_t count = static_cast<size_t>(countX) * static_cast<size_t>(countZ);
-		grid.countX = countX;
-		grid.countZ = countZ;
-		grid.shift = shift;
-		grid.population.assign(count, 0.0);
-		const bool comparable = settings.deathWaves && tracts.valid && tracts.countX == countX && tracts.countZ == countZ;
-		if (!comparable)
+		for (int32_t z = 0; z < grid.countZ; z++)
 		{
-			tracts.countX = countX;
-			tracts.countZ = countZ;
-			tracts.age.assign(count, 0);
-			tracts.monthsSinceChronic.assign(count, 0xFFFF);
-		}
-
-		for (int32_t z = 0; z < countZ; z++)
-		{
-			for (int32_t x = 0; x < countX; x++)
+			for (int32_t x = 0; x < grid.countX; x++)
 			{
-				const size_t index = static_cast<size_t>(z) * countX + x;
-				const uint8_t age = ageGrid->GetTractValue(x, z);
-				const uint8_t previous = tracts.age[index];
-				tracts.age[index] = age;
+				const size_t index = static_cast<size_t>(z) * grid.countX + x;
+				const uint8_t age = grids.age->GetTractValue(x, z);
+				const uint8_t previous = std::exchange(tracts.age[index], age);
 				if (tracts.monthsSinceChronic[index] < 0xFFFF) tracts.monthsSinceChronic[index]++;
-				const int32_t cellX = x << shift, cellZ = z << shift;
+				const int32_t cellX = x << grid.shift, cellZ = z << grid.shift;
 				double residents[3]{};
-				double total = 0;
 				for (int w = 0; w < 3; w++)
 				{
-					residents[w] = sameTracts ? population[w]->GetTractValue(x, z) : population[w]->GetCellValue(cellX, cellZ);
-					total += residents[w];
+					residents[w] = sameTracts ? grids.population[w]->GetTractValue(x, z) : grids.population[w]->GetCellValue(cellX, cellZ);
+					grid.population[index] += residents[w];
 				}
-				grid.population[index] = total;
-				if (!comparable || age != settings.resetAge || total <= 0)
-				{
-					continue;
-				}
+				if (!comparable || age != settings.resetAge || grid.population[index] <= 0) continue;
+
 				// GetCellLifeExpectancy returns a byte; gzcom-dll declares an int32_t.
-				const int32_t lifeExpectancy = sim->GetCellLifeExpectancy(cellX, cellZ) & 0xFF;
-				const bool transition = previous != age;
-				const bool chronic = lifeExpectancy < settings.resetAge; // resets on every monthly visit
-				// DoPopulationChange (0x006FA450) adds 1 to the age in December (0x006FAA9F), averages it with the
-				// newcomers' age, and only then resets it to the reset age when it exceeds the life expectancy
-				// (0x006FAB61). Ageing from 39 and averaging also land on 40 without anyone dying, so landing on the
-				// reset age is not enough: a real reset comes down from an age above the reset age that had reached
-				// the life expectancy (one year below it, for the December step). With a life expectancy below the
-				// reset age every age resets, so landing on it there is always a reset (the chronic case).
-				const bool oldAgeReset = transition && previous > settings.resetAge && previous + 1 >= lifeExpectancy;
-				bool counted = false, premature = false;
-				if (oldAgeReset && !chronic)
-				{
-					counted = true; // old age
-				}
-				else if (chronic && (transition || tracts.monthsSinceChronic[index] >= settings.chronicIntervalMonths))
-				{
-					counted = true; // life expectancy below the reset age: illness, pollution
-					premature = true;
-					tracts.monthsSinceChronic[index] = 0;
-				}
-				if (!counted)
-				{
-					continue;
-				}
+				const TractReset reset = ClassifyReset(previous, sim->GetCellLifeExpectancy(cellX, cellZ) & 0xFF,
+					tracts.monthsSinceChronic[index]);
+				if (reset == TractReset::None) continue;
 				resetTracts++;
 				for (int w = 0; w < 3; w++)
 				{
 					if (residents[w] <= 0) continue;
 					const auto wealth = static_cast<cISC4BuildingOccupant::WealthType>(w + 1);
-					waves.push_back({ residents[w], sim->GetCellEQByWealth(cellX, cellZ, wealth), premature });
+					waves.push_back({ residents[w], sim->GetCellEQByWealth(cellX, cellZ, wealth), reset == TractReset::Premature });
 					waveTract.push_back(index);
 				}
 			}
 		}
 		tracts.valid = settings.deathWaves;
-		for (PopulationGrid* populationGrid : population) populationGrid->Release();
 		return waves;
 	}
 

@@ -72,6 +72,7 @@
 
 namespace
 {
+	constexpr uint16_t kSupportedGameVersion = 641;
 	constexpr uint32_t kOccupantTypeBuilding = 0x278128A0;
 	constexpr float kCellSize = 16.0f;
 
@@ -118,7 +119,8 @@ namespace
 	double relocation = 0;                             // dead of demolished cemeteries waiting for a place
 	std::unordered_map<uint32_t, Facility> lastMonth;  // facility cell key -> last month's values (queries)
 	Deathcare::Totals totals;
-	uint32_t monthsSince[3] = { 12, 12, 12 };          // uncollected, full, nearly full notices
+	constexpr uint32_t kMonthsBetweenNotices = 12;
+	uint32_t monthsSince[3] = { kMonthsBetweenNotices, kMonthsBetweenNotices, kMonthsBetweenNotices };          // uncollected, full, nearly full notices
 	bool loggedFacilities = false;
 
 	double Dist2(double ax, double az, double bx, double bz) { return (ax - bx) * (ax - bx) + (az - bz) * (az - bz); }
@@ -326,9 +328,10 @@ namespace
 	// ---------------------------------------------------------------- effects
 
 	using FloatGrid = cISC4SimGrid<float>;
-	// cSC4ResidentialSimulator::GetHQGrids (0x006F7300) returns void: it stores the three grid pointers, AddRefs each
-	// and returns without setting EAX, so a bool return would be the low byte of the last AddRef's reference count.
-	// Success is judged by the three pointers alone.
+	// Raw call because gzcom-dll declares the second and third arguments as plain pointers (to be corrected in
+	// SC4SDK/gzcom-dll). cSC4ResidentialSimulator::GetHQGrids (0x006F7300, source: disasm) returns void: it stores the
+	// three grid pointers, AddRefs each and returns without setting EAX, so a bool return would be the low byte of the last
+	// AddRef's reference count. Success is judged by the three pointers alone.
 	using GetHQGridsFn = void(__thiscall*)(cISC4ResidentialSimulator*, FloatGrid**, FloatGrid**, FloatGrid**);
 	constexpr int kGetHQGridsSlot = 24; // checked in 1.1.641: three out pointers, each AddRef'd
 
@@ -344,7 +347,7 @@ namespace
 	{
 		cISC4ResidentialSimulator* const sim = city ? city->GetResidentialSimulator() : nullptr;
 		// GetHQGrids is a raw vtable slot checked on 1.1.641 only.
-		if (!sim || uncollected.empty() || VersionDetection::GetInstance().GetGameVersion() != 641) return;
+		if (!sim || uncollected.empty() || VersionDetection::GetInstance().GetGameVersion() != kSupportedGameVersion) return;
 		FloatGrid* hq[3]{};
 		const auto getGrids = reinterpret_cast<GetHQGridsFn>((*reinterpret_cast<void***>(sim))[kGetHQGridsSlot]);
 		getGrids(sim, &hq[0], &hq[1], &hq[2]);
@@ -407,6 +410,196 @@ namespace
 		totals.adviceZ = z;
 	}
 
+	// ---------------------------------------------------------------- steps of the month (see the header)
+
+	// The dead of cemeteries that are gone wait for a new place.
+	void ReleaseDemolishedCemeteries(const std::vector<Facility>& facilities)
+	{
+		std::unordered_set<uint32_t> present;
+		for (const Facility& f : facilities) if (f.kind == Kind::Cemetery) present.insert(Key(f.cellX, f.cellZ));
+		for (auto it = gravesUsed.begin(); it != gravesUsed.end();)
+		{
+			if (present.count(it->first)) { ++it; continue; }
+			relocation += it->second;
+			emptying.erase(it->first);
+			it = gravesUsed.erase(it);
+		}
+	}
+
+	void CountFacilities(const std::vector<Facility>& facilities)
+	{
+		for (const Facility& f : facilities)
+		{
+			if (f.kind == Kind::Cemetery) { totals.cemeteries++; totals.gravesTotal += f.capacity; }
+			else { totals.crematoria++; totals.cremationCapacity += f.capacity; }
+		}
+		if (loggedFacilities) return;
+		loggedFacilities = true;
+		SimLog::Write(SimLog::Level::Info, "Deathcare: %.0f cemetery(ies) with %.0f graves, %.0f crematorium(s) taking %.0f a month.",
+			totals.cemeteries, totals.gravesTotal, totals.crematoria, totals.cremationCapacity);
+	}
+
+	// Step 1: the relocated dead go anywhere in the city, crematoria first.
+	void PlaceRelocated(std::vector<Facility>& facilities)
+	{
+		for (Kind kind : { Kind::Crematorium, Kind::Cemetery })
+		{
+			for (Facility& f : facilities)
+			{
+				if (relocation <= 0) break;
+				if (f.kind == kind) relocation -= Take(f, relocation);
+			}
+		}
+	}
+
+	// The dead go to the facilities in range of (x, z), in cells: the nearest crematorium first, then the nearest
+	// cemetery. Returns how many found no place.
+	double CollectFrom(std::vector<Facility>& facilities, double x, double z, double dead)
+	{
+		std::vector<size_t> order;
+		for (size_t i = 0; i < facilities.size(); i++)
+		{
+			const Facility& f = facilities[i];
+			if (Dist2(f.cellX, f.cellZ, x, z) <= f.radiusCells * f.radiusCells) order.push_back(i);
+		}
+		std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+		{
+			const Facility& fa = facilities[a];
+			const Facility& fb = facilities[b];
+			if (fa.kind != fb.kind) return fa.kind == Kind::Crematorium;
+			return Dist2(fa.cellX, fa.cellZ, x, z) < Dist2(fb.cellX, fb.cellZ, x, z);
+		});
+		for (size_t i : order)
+		{
+			dead -= Take(facilities[i], dead);
+			if (dead <= 0) break;
+		}
+		return dead;
+	}
+
+	// Step 2: the dead of each tract. Returns the key of the tract with the largest share of uncollected dead.
+	uint32_t CollectTracts(std::vector<Facility>& facilities, const Deathcare::TractGrid& tracts, const std::vector<double>& deathsPerTract)
+	{
+		double worstPercent = 0;
+		uint32_t worstKey = 0;
+		const double half = std::ldexp(1.0, tracts.shift) / 2;
+		for (int32_t z = 0; z < tracts.countZ; z++)
+		{
+			for (int32_t x = 0; x < tracts.countX; x++)
+			{
+				const size_t index = static_cast<size_t>(z) * tracts.countX + x;
+				const uint32_t key = Key(x, z);
+				const auto backlog = uncollected.find(key);
+				double pending = (index < deathsPerTract.size() ? deathsPerTract[index] : 0)
+					+ (backlog != uncollected.end() ? backlog->second : 0);
+				if (pending <= 0) continue;
+
+				pending = CollectFrom(facilities, std::ldexp(static_cast<double>(x), tracts.shift) + half,
+					std::ldexp(static_cast<double>(z), tracts.shift) + half, pending);
+				pending = std::min(pending, std::floor(tracts.population[index] * settings.maxUncollectedShare));
+				if (pending > 0)
+				{
+					uncollected[key] = pending;
+					const double percent = 100.0 * pending / std::max(1.0, tracts.population[index]);
+					if (percent > worstPercent) { worstPercent = percent; worstKey = key; }
+				}
+				else if (backlog != uncollected.end())
+				{
+					uncollected.erase(backlog);
+				}
+			}
+		}
+		return worstKey;
+	}
+
+	// The room a crematorium has left empties the cemeteries being emptied in its range, fullest first.
+	void EmptyCemeteriesInto(Facility& oven, std::vector<Facility>& facilities)
+	{
+		double spare = std::max(0.0, oven.capacity - oven.used);
+		std::vector<size_t> order;
+		for (size_t i = 0; i < facilities.size(); i++)
+		{
+			const Facility& c = facilities[i];
+			if (c.kind == Kind::Cemetery && c.emptying && c.used > 0
+				&& Dist2(c.cellX, c.cellZ, oven.cellX, oven.cellZ) <= oven.radiusCells * oven.radiusCells) order.push_back(i);
+		}
+		std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+		{
+			return facilities[a].used / facilities[a].capacity > facilities[b].used / facilities[b].capacity;
+		});
+		for (size_t i : order)
+		{
+			if (spare <= 0) break;
+			Facility& c = facilities[i];
+			const double moved = std::min(spare, c.used);
+			c.used -= moved;
+			c.emptied += moved;
+			oven.used += moved;
+			oven.emptied += moved;
+			spare -= moved;
+			totals.emptied += moved;
+			if (c.used <= 0) c.emptying = false;
+		}
+	}
+
+	// Step 3: cemeteries that reached the threshold start being emptied, and go on until they are empty.
+	void EmptyCemeteries(std::vector<Facility>& facilities)
+	{
+		for (Facility& c : facilities)
+		{
+			if (c.kind == Kind::Cemetery && c.capacity > 0 && c.used >= settings.emptyThreshold * c.capacity) c.emptying = true;
+		}
+		for (Facility& oven : facilities)
+		{
+			if (oven.kind == Kind::Crematorium) EmptyCemeteriesInto(oven, facilities);
+		}
+	}
+
+	// Keeps the state of the facilities for the next month, the queries and the save, and completes the totals.
+	void StoreMonth(const std::vector<Facility>& facilities)
+	{
+		gravesUsed.clear();
+		emptying.clear();
+		lastMonth.clear();
+		for (const Facility& f : facilities)
+		{
+			const uint32_t key = Key(f.cellX, f.cellZ);
+			lastMonth[key] = f;
+			if (f.kind != Kind::Cemetery) continue;
+			if (f.used > 0) gravesUsed[key] = f.used;
+			if (f.emptying) emptying.insert(key);
+			totals.gravesUsed += f.used;
+			// DEATHCARE_NOTIFY_NEARLY_FULL=0 means "never": with 0 every cemetery would count as nearly full.
+			if (settings.notifyNearlyFull > 0 && f.capacity > 0 && f.used >= settings.notifyNearlyFull * f.capacity)
+				totals.cemeteriesNearlyFull++;
+		}
+		totals.collected = totals.cremated + totals.buried;
+		totals.relocation = relocation;
+		for (const auto& [key, dead] : uncollected) totals.uncollected += dead;
+	}
+
+	// Chooses the notice due this month, if any. `worstKey` is the tract the uncollected dead notice points to.
+	void ChooseNotice(const Deathcare::TractGrid& tracts, uint32_t worstKey)
+	{
+		for (uint32_t& months : monthsSince) months++;
+		const bool allFull = totals.gravesTotal > 0 && totals.gravesUsed >= totals.gravesTotal && totals.cremationCapacity <= 0;
+		uint32_t& sinceUncollected = monthsSince[allFull ? 1 : 0];
+		if (settings.notifyUncollected > 0 && totals.uncollected >= settings.notifyUncollected
+			&& sinceUncollected >= kMonthsBetweenNotices)
+		{
+			sinceUncollected = 0;
+			const int32_t cellX = (KeyX(worstKey) << tracts.shift) + (1 << tracts.shift) / 2;
+			const int32_t cellZ = (KeyZ(worstKey) << tracts.shift) + (1 << tracts.shift) / 2;
+			Advise(allFull ? 2 : 1, totals.uncollected, cellX, cellZ);
+		}
+		else if (settings.notifyNearlyFull > 0 && totals.cemeteriesNearlyFull > 0 && !allFull
+			&& monthsSince[2] >= kMonthsBetweenNotices)
+		{
+			monthsSince[2] = 0;
+			Advise(3, totals.cemeteriesNearlyFull, 0, 0);
+		}
+	}
+
 	double ReadDouble(const wchar_t* ini, const wchar_t* key, double fallback)
 	{
 		wchar_t text[64]{};
@@ -424,7 +617,7 @@ namespace
 		relocation = 0;
 		lastMonth.clear();
 		totals = Deathcare::Totals{};
-		for (uint32_t& months : monthsSince) months = 12;
+		for (uint32_t& months : monthsSince) months = kMonthsBetweenNotices;
 		loggedFacilities = false;
 	}
 }
@@ -477,165 +670,18 @@ void Deathcare::RunMonth(const TractGrid& tracts, const std::vector<double>& dea
 	if (!settings.enabled || !city || tracts.countX <= 0 || tracts.countZ <= 0) return;
 	std::vector<Facility> facilities = CollectFacilities();
 	totals = Totals{};
-
-	// Cemeteries that are gone: their dead wait for a new place.
-	std::unordered_set<uint32_t> present;
-	for (const Facility& f : facilities) if (f.kind == Kind::Cemetery) present.insert(Key(f.cellX, f.cellZ));
-	for (auto it = gravesUsed.begin(); it != gravesUsed.end();)
-	{
-		if (present.count(it->first)) { ++it; continue; }
-		relocation += it->second;
-		emptying.erase(it->first);
-		it = gravesUsed.erase(it);
-	}
-
-	for (const Facility& f : facilities)
-	{
-		if (f.kind == Kind::Cemetery) { totals.cemeteries++; totals.gravesTotal += f.capacity; }
-		else { totals.crematoria++; totals.cremationCapacity += f.capacity; }
-	}
-	if (!loggedFacilities)
-	{
-		loggedFacilities = true;
-		SimLog::Write(SimLog::Level::Info, "Deathcare: %.0f cemetery(ies) with %.0f graves, %.0f crematorium(s) taking %.0f a month.",
-			totals.cemeteries, totals.gravesTotal, totals.crematoria, totals.cremationCapacity);
-	}
-
-	// 1. relocation, anywhere in the city: crematoria first
-	for (Kind kind : { Kind::Crematorium, Kind::Cemetery })
-	{
-		for (Facility& f : facilities)
-		{
-			if (relocation <= 0) break;
-			if (f.kind == kind) relocation -= Take(f, relocation);
-		}
-	}
-
-	// 2. each tract: nearest crematorium in range, then nearest cemetery in range
-	std::vector<size_t> order;
-	double worstPercent = 0;
-	uint32_t worstKey = 0;
-	for (int32_t z = 0; z < tracts.countZ; z++)
-	{
-		for (int32_t x = 0; x < tracts.countX; x++)
-		{
-			const size_t index = static_cast<size_t>(z) * tracts.countX + x;
-			const uint32_t key = Key(x, z);
-			const auto backlog = uncollected.find(key);
-			double pending = (index < deathsPerTract.size() ? deathsPerTract[index] : 0)
-				+ (backlog != uncollected.end() ? backlog->second : 0);
-			if (pending <= 0) continue;
-
-			const double half = std::ldexp(1.0, tracts.shift) / 2;
-			const double cx = std::ldexp(static_cast<double>(x), tracts.shift) + half;
-			const double cz = std::ldexp(static_cast<double>(z), tracts.shift) + half;
-			order.clear();
-			for (size_t i = 0; i < facilities.size(); i++)
-			{
-				const Facility& f = facilities[i];
-				if (Dist2(f.cellX, f.cellZ, cx, cz) <= f.radiusCells * f.radiusCells) order.push_back(i);
-			}
-			std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
-			{
-				const Facility& fa = facilities[a];
-				const Facility& fb = facilities[b];
-				if (fa.kind != fb.kind) return fa.kind == Kind::Crematorium;
-				return Dist2(fa.cellX, fa.cellZ, cx, cz) < Dist2(fb.cellX, fb.cellZ, cx, cz);
-			});
-			for (size_t i : order)
-			{
-				pending -= Take(facilities[i], pending);
-				if (pending <= 0) break;
-			}
-
-			pending = std::min(pending, std::floor(tracts.population[index] * settings.maxUncollectedShare));
-			if (pending > 0)
-			{
-				uncollected[key] = pending;
-				const double percent = 100.0 * pending / std::max(1.0, tracts.population[index]);
-				if (percent > worstPercent) { worstPercent = percent; worstKey = key; }
-			}
-			else if (backlog != uncollected.end())
-			{
-				uncollected.erase(backlog);
-			}
-		}
-	}
-
-	// 3. crematoria with room left empty the cemeteries in their range that reached the threshold, fullest first
-	for (Facility& c : facilities)
-	{
-		if (c.kind == Kind::Cemetery && c.capacity > 0 && c.used >= settings.emptyThreshold * c.capacity) c.emptying = true;
-	}
-	for (Facility& oven : facilities)
-	{
-		if (oven.kind != Kind::Crematorium) continue;
-		double spare = std::max(0.0, oven.capacity - oven.used);
-		order.clear();
-		for (size_t i = 0; i < facilities.size(); i++)
-		{
-			const Facility& c = facilities[i];
-			if (c.kind == Kind::Cemetery && c.emptying && c.used > 0
-				&& Dist2(c.cellX, c.cellZ, oven.cellX, oven.cellZ) <= oven.radiusCells * oven.radiusCells) order.push_back(i);
-		}
-		std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
-		{
-			return facilities[a].used / facilities[a].capacity > facilities[b].used / facilities[b].capacity;
-		});
-		for (size_t i : order)
-		{
-			if (spare <= 0) break;
-			Facility& c = facilities[i];
-			const double moved = std::min(spare, c.used);
-			c.used -= moved;
-			c.emptied += moved;
-			oven.used += moved;
-			oven.emptied += moved;
-			spare -= moved;
-			totals.emptied += moved;
-			if (c.used <= 0) c.emptying = false;
-		}
-	}
-
-	gravesUsed.clear();
-	emptying.clear();
-	lastMonth.clear();
-	for (const Facility& f : facilities)
-	{
-		const uint32_t key = Key(f.cellX, f.cellZ);
-		lastMonth[key] = f;
-		if (f.kind != Kind::Cemetery) continue;
-		if (f.used > 0) gravesUsed[key] = f.used;
-		if (f.emptying) emptying.insert(key);
-		totals.gravesUsed += f.used;
-		// DEATHCARE_NOTIFY_NEARLY_FULL=0 means "never": with 0 every cemetery would count as nearly full.
-		if (settings.notifyNearlyFull > 0 && f.capacity > 0 && f.used >= settings.notifyNearlyFull * f.capacity)
-			totals.cemeteriesNearlyFull++;
-	}
-	totals.collected = totals.cremated + totals.buried;
-	totals.relocation = relocation;
-	for (const auto& [key, dead] : uncollected) totals.uncollected += dead;
-
+	ReleaseDemolishedCemeteries(facilities);
+	CountFacilities(facilities);
+	PlaceRelocated(facilities);
+	const uint32_t worstKey = CollectTracts(facilities, tracts, deathsPerTract);
+	EmptyCemeteries(facilities);
+	StoreMonth(facilities);
 	if (settings.effects)
 	{
 		LowerHealth(tracts);
 		if (settings.aura) ApplyAura(tracts);
 	}
-
-	for (uint32_t& months : monthsSince) months++;
-	const bool allFull = totals.gravesTotal > 0 && totals.gravesUsed >= totals.gravesTotal && totals.cremationCapacity <= 0;
-	if (settings.notifyUncollected > 0 && totals.uncollected >= settings.notifyUncollected && monthsSince[allFull ? 1 : 0] >= 12)
-	{
-		monthsSince[allFull ? 1 : 0] = 0;
-		const int32_t cellX = (KeyX(worstKey) << tracts.shift) + (1 << tracts.shift) / 2;
-		const int32_t cellZ = (KeyZ(worstKey) << tracts.shift) + (1 << tracts.shift) / 2;
-		Advise(allFull ? 2 : 1, totals.uncollected, cellX, cellZ);
-	}
-	else if (settings.notifyNearlyFull > 0 && totals.cemeteriesNearlyFull > 0 && !allFull && monthsSince[2] >= 12)
-	{
-		monthsSince[2] = 0;
-		Advise(3, totals.cemeteriesNearlyFull, 0, 0);
-	}
+	ChooseNotice(tracts, worstKey);
 	SimLog::Write(SimLog::Level::Debug,
 		"Deathcare: %.0f collected (%.0f cremated, %.0f buried), %.0f uncollected, %.0f relocating, %.0f emptied, graves %.0f/%.0f.",
 		totals.collected, totals.cremated, totals.buried, totals.uncollected, totals.relocation, totals.emptied,

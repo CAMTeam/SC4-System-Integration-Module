@@ -110,6 +110,10 @@
 //  * Port upgrade fix: the new stage gets its demand effects at once, at the old stage's utilisation, instead of at the
 //    next monthly update: no more months without cap relief after an upgrade.
 //
+// Version 1.13.3:
+//  * Mixed occupancy: the GetJobs hook returns the game's value again (lost since 1.11.1), so the query variables
+//    #jobs_low_wealth#, #jobs_medium_wealth# and #jobs_high_wealth# of sc4-query-ui-hooks no longer show 0.
+//
 // The reward creators themselves are Lua (create_reward_utilities, ...): reward scripts call them while the game
 // compiles them, before any DLL can reach the city's Lua, so they live in the SIM Lua package 0x0151A000.
 #include "SimLog.h"

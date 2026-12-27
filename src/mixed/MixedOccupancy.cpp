@@ -66,6 +66,8 @@
 #include <cwctype>
 #include <filesystem>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 EXTERN_C IMAGE_DOS_HEADER __ImageBase;
@@ -723,18 +725,22 @@ namespace
 	constexpr uintptr_t kLotVtableGetJobs = 0x00AB1AB0;
 	constexpr uintptr_t kOriginalGetJobs = 0x006BF800;
 
-	// cSC4Lot::GetJobs (0x006BF800) returns void: it only fills the jobs array (EAX is whatever was left in it).
-	using GetJobsFn = void(__thiscall*)(cISC4Lot* lot, float* jobs);
+	// The original has no deliberate return value: EAX is whatever its last instructions left there. But gzcom-dll
+	// declares it bool and other DLLs test it: sc4-query-ui-hooks shows 0 for #jobs_low_wealth#, #jobs_medium_wealth# and
+	// #jobs_high_wealth# when it is false. The leftover works as that bool: for a building with Demand Created
+	// (0x27812841) it is the number of values of the property (0x006BF991). So the hook must hand it back; declared void
+	// (1.11.1 to 1.13.2), it lost it for every lot. See docs/mixed-occupancy.md.
+	using GetJobsFn = bool(__thiscall*)(cISC4Lot* lot, float* jobs);
 	GetJobsFn originalGetJobs = nullptr;
 
-	void __fastcall Hook_GetJobs(cISC4Lot* lot, void* /*edx*/, float* jobs)
+	bool __fastcall Hook_GetJobs(cISC4Lot* lot, void* /*edx*/, float* jobs)
 	{
-		originalGetJobs(lot, jobs);
-		if (!mixedTraffic || !jobs) return;
+		const bool result = originalGetJobs(lot, jobs);
+		if (!mixedTraffic || !jobs) return result;
 
 		const auto* const profile = GetMixedProfile(lot, BuildingDevelopmentSimulator());
 		auto* const demandSimulator = GameSimulator<cISC4DemandSimulator>(kDemandSimulatorPtr);
-		if (!profile || !demandSimulator) return;
+		if (!profile || !demandSimulator) return result;
 
 		ForEachCapacity(*profile, [&](uint32_t type, uint16_t)
 		{
@@ -750,7 +756,11 @@ namespace
 				jobs[wealth] += perUnit[wealth] * static_cast<float>(population);
 			}
 		});
+		return result;
 	}
+	// The hook replaces a virtual method that other DLLs call through gzcom-dll: same return type, or they read garbage.
+	static_assert(std::is_same_v<decltype(Hook_GetJobs(nullptr, nullptr, nullptr)),
+		decltype(std::declval<const cISC4Lot&>().GetJobs(nullptr))>);
 
 	// ---------------------------------------------------------------- log report (read only)
 

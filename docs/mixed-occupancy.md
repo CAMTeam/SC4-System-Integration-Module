@@ -238,11 +238,36 @@ include them, but they are not used to choose destinations.
 | 2 | vtable `0x00AB1AA4` (slot 61) → `GetOccupancy` | `Σ population / Σ capacity` of the primary class, at most 100%. |
 | 3 | `CALL` at `0x006A7475` and `0x006A74AB` → `PerformCensus` wrapper | Calls the original, then adds each secondary type with the formula of its own class: residential for R, job (`census[t + 1]`) for C and I. |
 | 4 | traffic-source vtable `0x00AB1924` (slot 4) → `UpdateTrafficVolume` | Only for lots whose travel population has a class other than their zone's (residents outside R zones, industry outside I zones). Commuters and freight use the game's formulas whatever the zone. The list is reconciled per trip type with the game's algorithm and list helpers, without erasing the other type, so a lot can hold commuters **and** freight. Every other lot calls the original. `MixedTraffic=false` turns it off. |
-| 5 | vtable `0x00AB1AB0` (slot 64) → `GetJobs` | Calls the original, then, for mixed lots, adds `CalculateJobsPerUnitOfDemand(type + 1, 0) × GetPopulation(type)` for each secondary C or I type. Secondary residents add nothing, because they are commuters, not jobs. The jobs then reach the maximum trip capacity through `AddTravelPopulation` and `UpdateJobs`, so commuters can end their trips at them. `MixedTraffic=false` turns it off. |
+| 5 | vtable `0x00AB1AB0` (slot 64) → `GetJobs` | Calls the original, then, for mixed lots, adds `CalculateJobsPerUnitOfDemand(type + 1, 0) × GetPopulation(type)` for each secondary C or I type. Secondary residents add nothing, because they are commuters, not jobs. The jobs then reach the maximum trip capacity through `AddTravelPopulation` and `UpdateJobs`, so commuters can end their trips at them. `MixedTraffic=false` turns it off. The hook returns what the original left in `AL` (see below). |
 | – | `MixedOccupancy` cheat, with `[SC4SIM] DebugCheats=true` (and month starts with `DebugLog=true`) | Read only: writes every mixed lot, with the population and capacity of each type, and flags a secondary type whose wealth differs from the lot's. It sets no population (1.5.0 did; see UpdatePopulation above). |
 
 Before patching, the DLL checks that the game version is 641, that the four vtable slots still point to the
 original functions and that both call sites are still `CALL 0x006A5A00`. If any check fails, nothing is installed.
+
+### Return value of `GetJobs` (1.13.3)
+
+`GetJobs` only fills the array: it has no deliberate return value, and the only known caller in the game
+(`AddTravelPopulation`, `0x006C0CBB`) ignores it. gzcom-dll declares it `bool`, though, and
+[sc4-query-ui-hooks](https://github.com/0xC0000054/sc4-query-ui-hooks) reads the jobs only when it is true. The value
+the original leaves in `EAX` happens to work as that `bool` (source: disasm; confidence: probable):
+
+| Path in `GetJobs` | `EAX` at the end |
+| --- | --- |
+| The building's profile has a purpose (test at `0x006BF835`: R, C and I buildings) | Whatever `CalculateJobsPerUnitOfDemand` left: the result of its last `Release` (`0x006A24ED`), normally not 0 (not traced) |
+| No purpose, Demand Created (`0x27812841`) in the exemplar: ports and other ploppable buildings with jobs | The number of values of the property (`0x006BF991`), not 0 unless the property is empty |
+| No purpose and no Demand Created | 0 (`0x006BF8C8`) |
+| No building on the lot (`0x006BF96F`) | 0, or what the object at `lot+0x34` returns |
+
+From 1.11.1 to 1.13.2 the hook was declared `void` and lost that value for every lot, mixed or not. The result was
+undefined, in practice 0: the query variables `#jobs_low_wealth#`, `#jobs_medium_wealth#` and `#jobs_high_wealth#`
+showed 0. Since 1.13.3 the hook hands the original's value back, and a `static_assert` compares its return type with
+gzcom-dll's. With an older version, `[MixedOccupancy] Enabled=false` avoids the problem.
+
+To check in game, with sc4-query-ui-hooks installed and queries that show the three variables:
+
+1. Query a seaport (for example BLS City Centre Port with BSC Essentials), then a shop or factory that is not mixed: the
+   job counts are not 0, and are the same with `[MixedOccupancy] Enabled=true` and `false`.
+2. Query a mixed lot whose secondary jobs are filled: with `Enabled=true` the counts include the secondary jobs.
 
 ## Limits
 

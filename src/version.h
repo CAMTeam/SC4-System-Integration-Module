@@ -1,2 +1,2 @@
 #pragma once
-#define SIM_DLL_VERSION_STR "1.13.2"
+#define SIM_DLL_VERSION_STR "1.13.3"

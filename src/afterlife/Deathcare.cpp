@@ -702,9 +702,9 @@ void Deathcare::LoadKeys(const std::map<std::wstring, std::wstring>& keys)
 		wchar_t* end = nullptr;
 		const double value = std::wcstod(text.c_str(), &end);
 		if (end == text.c_str() || !std::isfinite(value) || value <= 0) continue;
-		if (swscanf(key.c_str(), L"GRAVES.%d.%d", &x, &z) == 2) gravesUsed[Key(x, z)] = std::floor(value);
-		else if (swscanf(key.c_str(), L"EMPTYING.%d.%d", &x, &z) == 2) emptying.insert(Key(x, z));
-		else if (swscanf(key.c_str(), L"UNCOLLECTED.%d.%d", &x, &z) == 2) uncollected[Key(x, z)] = std::floor(value);
+		if (swscanf_s(key.c_str(), L"GRAVES.%d.%d", &x, &z) == 2) gravesUsed[Key(x, z)] = std::floor(value);
+		else if (swscanf_s(key.c_str(), L"EMPTYING.%d.%d", &x, &z) == 2) emptying.insert(Key(x, z));
+		else if (swscanf_s(key.c_str(), L"UNCOLLECTED.%d.%d", &x, &z) == 2) uncollected[Key(x, z)] = std::floor(value);
 		else if (key == L"RELOCATION") relocation = std::floor(value);
 	}
 }

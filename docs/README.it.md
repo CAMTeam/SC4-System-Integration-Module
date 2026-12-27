@@ -145,7 +145,9 @@ viene scritto a ogni inizio mese. Limiti:
   formule del gioco; un lotto può avere sia pendolari sia merci. Dalla 1.7.1 l'hook di `GetJobs` (slot 64)
   aggiunge i posti di lavoro secondari C e I alla capacità di viaggio del lotto (proprietà 0x8A0B4100, scritta da
   `UpdateJobs` 0x006BF6A0), che è ciò che il pathfinder controlla per scegliere la destinazione: i pendolari
-  possono quindi lavorare nei negozi e nell'industria secondaria. `MixedTraffic=false` disattiva entrambe le cose;
+  possono quindi lavorare nei negozi e nell'industria secondaria. `MixedTraffic=false` disattiva entrambe le cose.
+  Dalla 1.13.3 l'hook restituisce di nuovo il valore del gioco (perso dalla 1.11.1): le variabili `#jobs_low_wealth#`,
+  `#jobs_medium_wealth#` e `#jobs_high_wealth#` di sc4-query-ui-hooks non mostrano più 0;
 - la finestra di query mostra solo la capacità principale;
 - senza la DLL torna la regola originale.
 

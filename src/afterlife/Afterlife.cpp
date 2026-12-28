@@ -54,6 +54,7 @@
 #include <cwctype>
 #include <cwchar>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -858,9 +859,7 @@ namespace
 	{
 		for (const SavedField& field : kSavedFields)
 		{
-			wchar_t value[64]{};
-			swprintf(value, 64, L"%.0f", state.*field.member);
-			write(field.key, value);
+			write(field.key, std::format(L"{:.0f}", state.*field.member));
 		}
 		Deathcare::SaveKeys(write);
 	}

@@ -35,6 +35,39 @@ namespace CompanyNameModel
 		return nullptr;
 	}
 
+	// The labels in front of the names, "Manufactured by" and so on, for windows without a text in every language: the
+	// caption of a UI file is read only in the base group of its LTEXT (AGENTS.md, 5.6). The LTEXTs are those of
+	// CAM_Power_Query_Locale_<code>.dat (tools/power-query, which checks that the IDs are the same).
+	inline constexpr uint32_t kLabelGroup = 0x1F8B8F87;
+	inline constexpr size_t kNoCompany = kTokens.size();
+	struct Label
+	{
+		std::string_view name; // as written in the text, without the two '#'
+		uint32_t instance;     // LTEXT in kLabelGroup
+		size_t company;        // index in kTokens: the label is shown only if that company has a name. Or kNoCompany.
+	};
+	inline constexpr std::array<Label, 4> kLabels = { {
+		{ "manufacturer_label", 0xCE63AFA9, 0 },
+		{ "construction_company_label", 0x08C23FE0, 1 },
+		{ "service_company_label", 0x2D2525FB, 2 },
+		{ "civic_jobs_label", 0xAAD764FD, kNoCompany },
+	} };
+
+	// The label for a token, or nullptr if the token is not one of ours.
+	inline const Label* FindLabel(std::string_view token)
+	{
+		for (const Label& label : kLabels)
+		{
+			if (label.name == token) return &label;
+		}
+		return nullptr;
+	}
+
+	inline bool IsShown(const Label& label, const Names& names)
+	{
+		return label.company == kNoCompany || !names[label.company].empty();
+	}
+
 	// Reads the three names of a building. The callbacks:
 	//   readKey(property):     std::optional of the LTEXT key, empty if the building does not have the property;
 	//   loadText(key):         std::optional of the text in the game's language, empty if there is no such LTEXT;

@@ -53,6 +53,24 @@ namespace
 		Check(missing.missing == std::set<uint32_t>{ 0x14ED080B }, "only the missing text is reported, not the empty one");
 	}
 
+	void TestLabels()
+	{
+		const Names names{ "Maxis Corporation", "", "SINGO" };
+		const Label* const manufacturer = FindLabel("manufacturer_label");
+		const Label* const construction = FindLabel("construction_company_label");
+		const Label* const service = FindLabel("service_company_label");
+		const Label* const jobs = FindLabel("civic_jobs_label");
+		Check(manufacturer && construction && service && jobs, "the four labels are ours");
+		if (!manufacturer || !construction || !service || !jobs) return;
+		Check(IsShown(*manufacturer, names), "label of a company with a name");
+		Check(!IsShown(*construction, names), "no label for a company without a name");
+		Check(IsShown(*service, names), "each label looks at its own company");
+		Check(IsShown(*jobs, Names{}), "the label of the jobs needs no company");
+		Check(FindLabel("manufacturer_name") == nullptr, "a name is not a label");
+		Check(Find(names, "manufacturer_label") == nullptr, "a label is not a name");
+		Check(FindLabel("city") == nullptr, "a label that is not ours is left to the game");
+	}
+
 	void TestOtherTokens()
 	{
 		const Names names{ "a", "b", "c" };
@@ -66,6 +84,7 @@ namespace
 int main()
 {
 	TestNames();
+	TestLabels();
 	TestOtherTokens();
 	std::printf("failures: %d\n", failures);
 	return failures == 0 ? 0 : 1;

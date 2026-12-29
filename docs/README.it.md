@@ -1,6 +1,6 @@
 # SC4SIM.dll – SC4 System Integration Module (CAM)
 
-DLL del **SC4 System Integration Module (SIM)** del Colossus Addon Mod. Versione **1.14.0**.
+DLL del **SC4 System Integration Module (SIM)** del Colossus Addon Mod. Versione **1.15.0**.
 
 ## Ricompense dei consiglieri (Lua del SIM)
 
@@ -43,7 +43,7 @@ a.message = [[text@...]]
   `SC4SIM.log`, accanto alla DLL:
 
 ```
-[INFO] SC4 SIM DLL 1.14.0
+[INFO] SC4 SIM DLL 1.15.0
 [INFO] SIM Lua advisor rewards 1.0 loaded.
 [INFO] create_reward_utilities: available
 ...
@@ -290,6 +290,14 @@ chiave (Type, Group, Instance) di un LTEXT: Manufacturer Name Key (`0x14ED080B`)
 (`0xF1159F61`) e Service Company Name Key (`0x295DD526`). Il nome è quindi traducibile e può contenere altri token, come
 `#city#`. Senza la proprietà il nome resta vuoto. Serve sc4-query-ui-hooks. `[CompanyNames] Enabled=false` in
 `SC4SIM.ini` li disattiva. Non ancora provato in gioco. Dettagli in `docs/company-names.md`.
+
+## Finestre query degli edifici elettrici (1.15.0)
+
+Finestre per centrali, termovalorizzatori, trasformatori e batterie con nomi delle aziende, posti di lavoro e
+inquinamento, per chi gioca senza NEON. Hanno gli stessi ID delle finestre di NEON, che le sostituisce se è installato e si
+carica dopo: un lotto indica una sola finestra e funziona in entrambi i casi. Le crea `tools/power-query` dalle finestre
+Maxis (`CAM_Power_Query.dat` e un `CAM_Power_Query_Locale_<codice>.dat` per lingua; le traduzioni sono automatiche). Serve
+sc4-query-ui-hooks. Non ancora provate in gioco. Dettagli in `docs/power-query.md`.
 
 ## Advanced Water Management (1.2.0)
 

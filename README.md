@@ -64,6 +64,7 @@ such as NEON.
 | Power Grid graph | 1.13.0 | New graph: power demand, unused power and production by load class (base, intermediate, peak); with the NEON mod installed, also NEON's load balance, peak shortage and free grid capacities, read automatically from its Lua. See `docs/power-grid-graph.md`. *Not yet tested in game.* |
 | Water Grid graph | 1.13.0 | New graph: water demand and surplus, watered and unwatered buildings, pipes, distressed and burst pipes, water sources and polluted sources. See `docs/water-grid-graph.md`. *Not yet tested in game.* |
 | Company names in queries | 1.14.0 | `#manufacturer_name#`, `#construction_company_name#` and `#service_company_name#` in a building query show the names given by the building's exemplar properties (LTEXT keys), without Lua. Needs sc4-query-ui-hooks. *Not yet tested in game.* See `docs/company-names.md`. |
+| Power query windows | 1.15.0 | Query windows for power plants, waste to energy, transformers and batteries with company names, jobs and pollution, for a game without NEON; NEON replaces them with its own if it loads after them (same IDs). Data: `CAM_Power_Query.dat`. Needs sc4-query-ui-hooks. *Not yet tested in game.* See `docs/power-query.md`. |
 
 ## Requirements
 
@@ -85,7 +86,7 @@ it and says so in the log:
    [Building](#building)).
 2. Copy `SC4SIM.dll` and, optionally, `SC4SIM.ini` to your SimCity 4 **Plugins** folder.
 3. Start the game. `SC4SIM.log`, created next to the DLL, should report:
-   - `SC4 SIM DLL 1.14.0`;
+   - `SC4 SIM DLL 1.15.0`;
    - `PowerPoleCustomization: installed N of N patches`;
    - `AdvancedWater: installed the water building query UI hook`;
    - `MixedOccupancy: enabled (...)`;

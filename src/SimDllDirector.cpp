@@ -119,6 +119,10 @@
 //    query windows, from exemplar properties (LTEXT keys) instead of Lua (src/query, [CompanyNames] in SC4SIM.ini). Needs
 //    sc4-query-ui-hooks. See docs/company-names.md.
 //
+// Version 1.15.0:
+//  * Company names: translated labels for the names (#manufacturer_label#, ...), used by the new query windows of the power
+//    buildings for a game without NEON (tools/power-query, CAM_Power_Query.dat). See docs/power-query.md.
+//
 // The reward creators themselves are Lua (create_reward_utilities, ...): reward scripts call them while the game
 // compiles them, before any DLL can reach the city's Lua, so they live in the SIM Lua package 0x0151A000.
 #include "SimLog.h"

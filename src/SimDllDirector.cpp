@@ -114,12 +114,18 @@
 //  * Mixed occupancy: the GetJobs hook returns the game's value again (lost since 1.11.1), so the query variables
 //    #jobs_low_wealth#, #jobs_medium_wealth# and #jobs_high_wealth# of sc4-query-ui-hooks no longer show 0.
 //
+// Version 1.14.0:
+//  * Company names: the tokens #manufacturer_name#, #construction_company_name# and #service_company_name# in the building
+//    query windows, from exemplar properties (LTEXT keys) instead of Lua (src/query, [CompanyNames] in SC4SIM.ini). Needs
+//    sc4-query-ui-hooks. See docs/company-names.md.
+//
 // The reward creators themselves are Lua (create_reward_utilities, ...): reward scripts call them while the game
 // compiles them, before any DLL can reach the city's Lua, so they live in the SIM Lua package 0x0151A000.
 #include "SimLog.h"
 #include "afterlife/Afterlife.h"
 #include "mixed/MixedOccupancy.h"
 #include "powerpoles/PowerPoleCustomization.h"
+#include "query/CompanyNames.h"
 #include "water/AdvancedWater.h"
 #include "zones/ManufacturingZone.h"
 #include "fixes/TripCapacityFix.h"
@@ -240,6 +246,7 @@ public:
 		GraphButtons::OnStart();
 		GraphLegendPatch::OnStart();
 		Afterlife::OnStart();
+		CompanyNames::OnStart();
 		cIGZFrameWork* const framework = pCOM->FrameWork();
 		if (framework->GetState() < cIGZFrameWork::kStatePreAppInit) framework->AddHook(this);
 		else PostAppInit();
@@ -331,6 +338,7 @@ public:
 			BudgetFixes::DoMessage(message);
 			SeaportDemandCapFix::DoMessage(message);
 			UnderfundedNotices::DoMessage(message);
+			CompanyNames::DoMessage(message);
 		}
 		else if (type == kMsgPreCityShutdown || type == kMsgCheatIssued)
 		{
@@ -341,6 +349,7 @@ public:
 			Afterlife::DoMessage(message);
 			BudgetFixes::DoMessage(message);
 			SeaportDemandCapFix::DoMessage(message);
+			CompanyNames::DoMessage(message);
 		}
 		else if (type == AdvancedWater::kMessageSimNewMonth)
 		{

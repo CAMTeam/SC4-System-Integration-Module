@@ -1,6 +1,6 @@
 # SC4SIM.dll – SC4 System Integration Module (CAM)
 
-DLL del **SC4 System Integration Module (SIM)** del Colossus Addon Mod. Versione **1.10.0**.
+DLL del **SC4 System Integration Module (SIM)** del Colossus Addon Mod. Versione **1.14.0**.
 
 ## Ricompense dei consiglieri (Lua del SIM)
 
@@ -43,7 +43,7 @@ a.message = [[text@...]]
   `SC4SIM.log`, accanto alla DLL:
 
 ```
-[INFO] SC4 SIM DLL 1.10.0
+[INFO] SC4 SIM DLL 1.14.0
 [INFO] SIM Lua advisor rewards 1.0 loaded.
 [INFO] create_reward_utilities: available
 ...
@@ -281,6 +281,15 @@ Un avviso compare come finestra solo se la sua priorità raggiunge la soglia del
 Medio 80, Difficile 100); altrimenti resta nel pannello dei consiglieri. La DLL scrive le priorità nei record Lua
 degli avvisi a ogni apertura della città, e solo se sono quelli di FUN. Lo script e i testi di FUN restano invariati.
 Dettagli in `docs/underfunded-notices.md`.
+
+## Nomi delle aziende nelle query (1.14.0)
+
+Nelle finestre query degli edifici tre token mostrano i nomi delle aziende senza Lua: `#manufacturer_name#`,
+`#construction_company_name#` e `#service_company_name#`. Il nome viene da una proprietà dell'edificio, che contiene la
+chiave (Type, Group, Instance) di un LTEXT: Manufacturer Name Key (`0x14ED080B`), Construction Company Name Key
+(`0xF1159F61`) e Service Company Name Key (`0x295DD526`). Il nome è quindi traducibile e può contenere altri token, come
+`#city#`. Senza la proprietà il nome resta vuoto. Serve sc4-query-ui-hooks. `[CompanyNames] Enabled=false` in
+`SC4SIM.ini` li disattiva. Non ancora provato in gioco. Dettagli in `docs/company-names.md`.
 
 ## Advanced Water Management (1.2.0)
 

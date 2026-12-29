@@ -4,7 +4,7 @@
 //
 // A text of the game can show a property of an exemplar without Lua, but only a number: #d:<property># and
 // #m:<property># are resolved by a function (0x0078EAC0, source: disasm of 1.1.641) that refuses strings, and that the
-// game uses for the items of its menus, not for the query windows. So the manufacturer of a building could only be
+// game adds only while it prepares the name and description of an item, not for the query windows. So the manufacturer of a building could only be
 // shown with a Lua table, one entry per company, and every window had to name its company.
 //
 // This module adds three tokens for the texts and captions of a building query window:
@@ -73,7 +73,8 @@ namespace
 		cRZAutoRefCount<cIGZString> text;
 		if (!StringResourceManager::GetLocalizedString(key, text)) return std::nullopt;
 		cRZBaseString name;
-		if (!detokenizer.Detokenize(*text, name)) return std::string(text->ToChar());
+		// False means that some token is unknown: the others are resolved anyway, and the game keeps that text too.
+		detokenizer.Detokenize(*text, name);
 		return std::string(name.ToChar());
 	}
 
@@ -85,8 +86,13 @@ namespace
 			[&](uint32_t property) -> std::optional<StringResourceKey>
 			{
 				StringResourceKey key;
-				if (!SCPropertyUtil::GetPropertyValue(properties, property, key)) return std::nullopt;
-				return key;
+				if (SCPropertyUtil::GetPropertyValue(properties, property, key)) return key;
+				if (properties->HasProperty(property))
+				{
+					SimLog::Write(SimLog::Level::Warning, "CompanyNames: property 0x%08X of the queried building is not an LTEXT key "
+						"(Uint32 x 3: 0x2026960B, Group, Instance).", property);
+				}
+				return std::nullopt;
 			},
 			[&](const StringResourceKey& key) { return LoadName(detokenizer, key); },
 			[](const CompanyNameModel::Token& token)
@@ -157,7 +163,7 @@ namespace
 		cRZAutoRefCount<cIBuildingQueryHookServer> server;
 		registered = GetHookServer(server) && server->AddNotification(&queryTarget);
 		if (registered) SimLog::Write(SimLog::Level::Info, "CompanyNames: company name tokens available in the building queries.");
-		else SimLog::Write(SimLog::Level::Warning, "CompanyNames: SC4QueryUIHooks.dll not found: the building queries show the company name tokens as they are.");
+		else SimLog::Write(SimLog::Level::Warning, "CompanyNames: SC4QueryUIHooks.dll not found: the building queries show no company names.");
 	}
 
 	void Unregister()

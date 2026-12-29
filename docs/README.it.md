@@ -43,7 +43,7 @@ a.message = [[text@...]]
   `SC4SIM.log`, accanto alla DLL:
 
 ```
-[INFO] SC4 SIM DLL 1.10.0
+[INFO] SC4 SIM DLL 1.14.0
 [INFO] SIM Lua advisor rewards 1.0 loaded.
 [INFO] create_reward_utilities: available
 ...

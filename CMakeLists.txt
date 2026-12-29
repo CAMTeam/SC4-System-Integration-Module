@@ -42,6 +42,7 @@ set(SC4SIM_SOURCES
   src/population/PopulationGraphHistory.cpp
   src/population/EducationGraphHistory.cpp
   src/economy/AdvisorGraphHistory.cpp
+  src/query/CompanyNames.cpp
   src/ui/GraphButtons.cpp
   src/ui/GraphLegendPatch.cpp
 )

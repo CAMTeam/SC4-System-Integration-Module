@@ -63,6 +63,7 @@ such as NEON.
 | Graph buttons | 1.13.0 | The Graphs window gets a button for every graph exemplar with *Graph Button Cell* (instances up to 0xFF, in the cell it names), added when a city opens; a new graph is just a new exemplar. Graph exemplars without the property (Maxis originals, older mods) are ignored, so they cannot conflict with CAM's; without any (CAM data missing) the window stays vanilla. Included: Afterlife, Tax Rates, Mass Transit, Traffic Congestion, Population R/C/I, Demand Forecast, Health, Police & Jails, Fire Protection, Power Grid, Water Grid, a richer Crime graph, and one Pollution graph (air, water, garbage, radiation) in place of Air and Water Pollution (*Graph Button Hidden*). See `docs/graph-window.md`. *Not yet tested in game.* |
 | Power Grid graph | 1.13.0 | New graph: power demand, unused power and production by load class (base, intermediate, peak); with the NEON mod installed, also NEON's load balance, peak shortage and free grid capacities, read automatically from its Lua. See `docs/power-grid-graph.md`. *Not yet tested in game.* |
 | Water Grid graph | 1.13.0 | New graph: water demand and surplus, watered and unwatered buildings, pipes, distressed and burst pipes, water sources and polluted sources. See `docs/water-grid-graph.md`. *Not yet tested in game.* |
+| Company names in queries | 1.14.0 | `#manufacturer_name#`, `#construction_company_name#` and `#service_company_name#` in a building query show the names given by the building's exemplar properties (LTEXT keys), without Lua. Needs sc4-query-ui-hooks. *Not yet tested in game.* See `docs/company-names.md`. |
 
 ## Requirements
 
@@ -70,8 +71,8 @@ such as NEON.
 - The [SIM package](https://community.simtropolis.com/files/file/36978-sc4-system-integration-module-sim/):
   - its `CAM_LUA_Controller.dat` holds the advisor reward Lua;
   - its `CAM_Locale_en.dat` holds the water warning texts.
-- [sc4-query-ui-hooks](https://github.com/0xC0000054/sc4-query-ui-hooks): optional, needed only for the water
-  building hover tool tip.
+- [sc4-query-ui-hooks](https://github.com/0xC0000054/sc4-query-ui-hooks): optional, needed for the water
+  building hover tool tip, the values of deathcare buildings and the company names in the queries.
 
 **Do not** install these DLLs as well, because SC4SIM includes them. If one is loaded, SC4SIM leaves that feature to
 it and says so in the log:
@@ -84,7 +85,7 @@ it and says so in the log:
    [Building](#building)).
 2. Copy `SC4SIM.dll` and, optionally, `SC4SIM.ini` to your SimCity 4 **Plugins** folder.
 3. Start the game. `SC4SIM.log`, created next to the DLL, should report:
-   - `SC4 SIM DLL 1.13.3`;
+   - `SC4 SIM DLL 1.14.0`;
    - `PowerPoleCustomization: installed N of N patches`;
    - `AdvancedWater: installed the water building query UI hook`;
    - `MixedOccupancy: enabled (...)`;
@@ -326,6 +327,7 @@ Details, the news events and the tests are in [`docs/afterlife.md`](docs/afterli
 | | `DebugLog` | `false` | Writes the cheat's report of the mixed lots to `SC4SIM.log` at the start of every month. |
 | | `MixedTraffic` | `true` | Commuters and freight for the secondary classes, and secondary jobs as commute destinations. |
 | `[Afterlife]` | `Enabled` | `true` | Registers the DLL version of the Afterlife functions in the advisor Lua. |
+| `[CompanyNames]` | `Enabled` | `true` | Company name tokens in the building queries. |
 | `[PowerGraph]` | `Enabled` | `true` | Records the monthly production of each energy class for the Power graph. |
 | `[WaterGraph]` | `Enabled` | `true` | Records the monthly water by source and wastewater for the Water graph. |
 | `[EconomyGraph]` | `Enabled` | `true` | Records the monthly loans, tax income, neighbour deals, loan payments and tax rates. |
@@ -462,6 +464,7 @@ src/water/           Advanced Water Management module (ported from sc4-advanced-
 src/mixed/           mixed R, C and I occupancy module
 src/zones/           manufacturing (I-M) zone module
 src/afterlife/       Afterlife module (statistics and news roster)
+src/query/           company names in the building query windows
 src/advisors/        advisor notices (Fixed Underfunded Notices priorities)
 src/fixes/           game bug fixes (trip capacity by wealth, budget: phantom funding sliders and phantom budget items)
 lua/                 sim_advisor_rewards.lua (advisor reward creators)

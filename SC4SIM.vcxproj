@@ -88,6 +88,7 @@
     <ClCompile Include="src\population\PopulationGraphHistory.cpp" />
     <ClCompile Include="src\population\EducationGraphHistory.cpp" />
     <ClCompile Include="src\economy\AdvisorGraphHistory.cpp" />
+    <ClCompile Include="src\query\CompanyNames.cpp" />
     <ClCompile Include="src\ui\GraphButtons.cpp" />
     <ClCompile Include="src\ui\GraphLegendPatch.cpp" />
     <ClCompile Include="vendor\gzcom-dll\gzcom-dll\src\cRZBaseString.cpp">
@@ -152,6 +153,8 @@
     <ClInclude Include="src\afterlife\Afterlife.h" />
     <ClInclude Include="src\afterlife\AfterlifeModel.h" />
     <ClInclude Include="src\afterlife\Deathcare.h" />
+    <ClInclude Include="src\query\CompanyNames.h" />
+    <ClInclude Include="src\query\CompanyNameModel.h" />
     <ClInclude Include="src\water\QueryUIHooks\cIBuildingQueryDialogHookTarget.h" />
     <ClInclude Include="src\water\QueryUIHooks\cIBuildingQueryHookServer.h" />
     <ClInclude Include="src\water\QueryUIHooks\cIBuildingQueryCustomToolTipHookTarget.h" />

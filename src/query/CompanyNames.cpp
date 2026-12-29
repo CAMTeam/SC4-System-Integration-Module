@@ -4,8 +4,8 @@
 //
 // A text of the game can show a property of an exemplar without Lua, but only a number: #d:<property># and
 // #m:<property># are resolved by a function (0x0078EAC0, source: disasm of 1.1.641) that refuses strings, and that the
-// game adds only while it prepares the name and description of an item, not for the query windows. So the manufacturer of a building could only be
-// shown with a Lua table, one entry per company, and every window had to name its company.
+// game adds only while it prepares the name and description of an item, not for the query windows. So the manufacturer
+// of a building could only be shown with a Lua table, one entry per company, and every window had to name its company.
 //
 // This module adds three tokens for the texts and captions of a building query window:
 //

@@ -13,6 +13,10 @@ company names as exemplar properties, so one window can serve many buildings.
 | `#construction_company_name#` | Construction Company Name Key | `0xF1159F61` |
 | `#service_company_name#` | Service Company Name Key | `0x295DD526` |
 
+Since 1.15.0 each name has a label in the game's language, empty when the building has no such name, plus one for the jobs:
+`#manufacturer_label#`, `#construction_company_label#`, `#service_company_label#`, `#civic_jobs_label#`. Their texts are in
+`CAM_Power_Query_Locale_<code>.dat` ([power-query.md](power-query.md)).
+
 Write the token in the caption of the query UI, or in the LTEXT that its `captionres` names.
 
 Each property is a `Uint32` with 3 values: Type (always `0x2026960B`), Group and Instance of the LTEXT with the name, like

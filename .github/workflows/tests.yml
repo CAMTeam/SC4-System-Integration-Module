@@ -82,6 +82,18 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -Werror -I src/query tools/company-names-test/harness.cpp -o company-names-test
           ./company-names-test
 
+  power-query:
+    # Query windows of the power buildings (tools/power-query/README.md).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test make_power_query.py
+        run: python3 tools/power-query/test_make_power_query.py
+
   pr-check-script:
     # The PR checks script itself (.github/scripts/check_pr.py).
     runs-on: ubuntu-latest

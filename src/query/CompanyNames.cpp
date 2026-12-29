@@ -13,6 +13,11 @@
 //   #construction_company_name#  property 0xF1159F61, Construction Company Name Key
 //   #service_company_name#       property 0x295DD526, Service Company Name Key
 //
+// and four labels, translated in every language of the game, for the windows of tools/power-query:
+//
+//   #manufacturer_label#, #construction_company_label#, #service_company_label#   empty if the building has no such name
+//   #civic_jobs_label#
+//
 // Each property is the key (Type, Group, Instance) of an LTEXT, like the game's User Visible Name Key (0x8A416A99), so
 // the name can be translated and one window can serve many buildings. The name may contain other tokens, such as #city#.
 //
@@ -102,11 +107,31 @@ namespace
 			});
 	}
 
+	// Empty when the text is missing, so the window does not show the token.
+	void WriteLabel(const CompanyNameModel::Label& label, const CompanyNameModel::Names& names, cIGZString& value)
+	{
+		value.FromChar("");
+		if (!CompanyNameModel::IsShown(label, names)) return;
+		cRZAutoRefCount<cIGZString> text;
+		if (StringResourceManager::GetLocalizedString(StringResourceKey(CompanyNameModel::kLabelGroup, label.instance), text))
+		{
+			value.FromChar(text->ToChar());
+		}
+		else SimLog::Write(SimLog::Level::Warning, "CompanyNames: label 0x%08X 0x%08X not found: CAM_Power_Query_Locale_en.dat is missing.",
+			CompanyNameModel::kLabelGroup, label.instance);
+	}
+
 	// The game calls it for a token that it does not know. True: the token is ours and `value` is its text.
 	bool ReplaceToken(cIGZString const& token, cIGZString& value, void* context)
 	{
 		const auto* const names = static_cast<const CompanyNameModel::Names*>(context);
-		const std::string* const name = CompanyNameModel::Find(*names, std::string_view(token.Data(), token.Strlen()));
+		const std::string_view tokenName(token.Data(), token.Strlen());
+		if (const CompanyNameModel::Label* const label = CompanyNameModel::FindLabel(tokenName))
+		{
+			WriteLabel(*label, *names, value);
+			return true;
+		}
+		const std::string* const name = CompanyNameModel::Find(*names, tokenName);
 		if (!name) return false;
 		value.FromChar(name->c_str());
 		return true;

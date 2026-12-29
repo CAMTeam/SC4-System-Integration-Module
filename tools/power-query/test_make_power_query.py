@@ -45,7 +45,7 @@ class Windows(unittest.TestCase):
 
     def test_the_controls_of_the_game_are_kept(self):
         for i, source in m.WINDOWS.items():
-            self.assertEqual(ids(self.windows[i]), ids(MAXIS[source]))
+            self.assertEqual(ids(self.windows[i]), sorted(ids(MAXIS[source].replace('0x00001049', '0x0000106c'))))
 
     def test_every_text_exists(self):
         for text in self.windows.values():
@@ -73,6 +73,55 @@ class Windows(unittest.TestCase):
     def test_a_window_with_another_structure_is_refused(self):
         with self.assertRaises(ValueError):
             m.make_window(MAXIS[m.PLANT].replace('GZWinBtn', 'GZWinX'))
+
+
+def rows(window):
+    """[(top, text)] of the controls with a text of ours, from left to right and from top to bottom."""
+    texts = {'%08x' % i: t for i, t in m.TEXTS.items()}
+    found = []
+    for line in window.split('\r\n'):
+        key = KEY.search(line)
+        if key and key[2] in texts:
+            x0, y0, _, _ = m.area(line)
+            found.append((y0, x0, texts[key[2]], 'right' if 'align=righttop' in line else 'left'))
+    return [(text, side) for _, _, text, side in sorted(found)]
+
+
+class Contents(unittest.TestCase):
+    """Expected values written out, not read from the module."""
+
+    def setUp(self):
+        self.entries = m.build(MAXIS)['CAM_Power_Query.dat']
+        self.windows = {e['i']: e['data'].decode('latin-1') for e in self.entries if (e['t'], e['g']) == (0, 0x96A006B0)}
+
+    def test_each_type_has_its_maxis_window(self):
+        controls = {'0x00001037': {0xBB3530C0, 0xBB353160, 0xBB353090, 0xBB353088},             # plant
+                    '0x00001030': {0xBB3531D0},                                                 # waste to energy
+                    '0x0000106c': {0xBB353120, 0xBB353030, 0xBB353020, 0xBB353040}}             # monthly cost
+        for control, windows in controls.items():
+            self.assertEqual({i for i, text in self.windows.items() if ' id=%s ' % control in text}, windows)
+        self.assertFalse([i for i, text in self.windows.items() if '0x00001049' in text])       # cost of landmarks
+
+    def test_the_rows(self):
+        expected = [('#civic_jobs_label#', 'left'),
+                    ('#jobs_low_wealth# / #jobs_medium_wealth# / #jobs_high_wealth#', 'right'),
+                    ('#pollution_at_center#', 'left'),
+                    ('#manufacturer_label#', 'left'), ('#manufacturer_name#', 'right'),
+                    ('#construction_company_label#', 'left'), ('#construction_company_name#', 'right'),
+                    ('#service_company_label#', 'left'), ('#service_company_name#', 'right')]
+        for text in self.windows.values():
+            self.assertEqual(rows(text), expected)
+
+    def test_an_ltext(self):
+        name = [e for e in self.entries if e['i'] == 0x82404463]
+        self.assertEqual([(e['t'], e['g'], e['data']) for e in name],
+                         [(0x2026960B, 0x1F8B8F87, b'\x13\x00\x00\x10' + '#manufacturer_name#'.encode('utf-16-le'))])
+
+    def test_a_language(self):
+        german = m.build(MAXIS)['CAM_Power_Query_Locale_de.dat']
+        self.assertEqual([(e['t'], e['g'], e['i'], e['data'][4:].decode('utf-16-le')) for e in german],
+                         [(0x2026960B, 0x1F8B8F8B, 0xCE63AFA9, 'Hergestellt von'), (0x2026960B, 0x1F8B8F8B, 0x08C23FE0, 'Gebaut von'),
+                          (0x2026960B, 0x1F8B8F8B, 0x2D2525FB, 'Gewartet von'), (0x2026960B, 0x1F8B8F8B, 0xAAD764FD, 'Öffentliche Jobs')])
 
 
 class Labels(unittest.TestCase):

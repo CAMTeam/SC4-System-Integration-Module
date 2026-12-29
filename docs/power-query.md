@@ -21,17 +21,21 @@ The IDs are those of
 it loads **last**, so NEON's window wins if NEON loads after SC4SIM. The game loads the folders in alphabetical order: keep
 these files in a folder that comes before NEON's, such as `050-load-first` of sc4pac.
 
+If the windows of NEON's plants do not show the *City-wide Power Network*, these files load after NEON's: move them.
+
 NEON's office window (`0xBB353200`) has no version here: it shows only values of NEON's grid.
 
 ## Contents
 
-The Maxis rows stay as they are, with the controls that the game fills. The window is 92 pixels wider and has these rows
+The Maxis rows stay as they are, with the controls that the game fills. Only the monthly cost of transformers and
+batteries uses another control (`0x106C` instead of `0x1049`): the one of the Maxis window reads the cost of landmarks
+only. The window is 92 pixels wider and has these rows
 more:
 
 | Row | Source |
 |---|---|
 | Civic jobs, by wealth | `#jobs_low_wealth#`, ... of sc4-query-ui-hooks |
-| Pollution at the centre and radii | `#pollution_at_center#`, `#pollution_radii#` of sc4-query-ui-hooks |
+| Pollution at the centre (always in English) | `#pollution_at_center#` of sc4-query-ui-hooks |
 | Manufacturer, construction and service company | SC4SIM, [company-names.md](company-names.md) |
 
 A company without a name leaves its row empty, label included.

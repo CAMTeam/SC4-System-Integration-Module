@@ -91,7 +91,12 @@ namespace
 			[&](uint32_t property) -> std::optional<StringResourceKey>
 			{
 				StringResourceKey key;
-				if (SCPropertyUtil::GetPropertyValue(properties, property, key)) return key;
+				if (SCPropertyUtil::GetPropertyValue(properties, property, key))
+				{
+					// 0, 0 is "no name": PIM-X writes it as a placeholder (New_Properties.xml).
+					if (key.groupID == 0 && key.instanceID == 0) return std::nullopt;
+					return key;
+				}
 				if (properties->HasProperty(property))
 				{
 					SimLog::Write(SimLog::Level::Warning, "CompanyNames: property 0x%08X of the queried building is not an LTEXT key "
@@ -107,6 +112,8 @@ namespace
 			});
 	}
 
+	bool missingLabelLogged = false;
+
 	// Empty when the text is missing, so the window does not show the token.
 	void WriteLabel(const CompanyNameModel::Label& label, const CompanyNameModel::Names& names, cIGZString& value)
 	{
@@ -117,8 +124,12 @@ namespace
 		{
 			value.FromChar(text->ToChar());
 		}
-		else SimLog::Write(SimLog::Level::Warning, "CompanyNames: label 0x%08X 0x%08X not found: CAM_Power_Query_Locale_en.dat is missing.",
-			CompanyNameModel::kLabelGroup, label.instance);
+		else if (!missingLabelLogged)
+		{
+			missingLabelLogged = true; // once is enough: every query asks for the same labels
+			SimLog::Write(SimLog::Level::Warning, "CompanyNames: label 0x%08X 0x%08X not found: CAM_Power_Query_Locale_en.dat is missing.",
+				CompanyNameModel::kLabelGroup, label.instance);
+		}
 	}
 
 	// The game calls it for a token that it does not know. True: the token is ours and `value` is its text.

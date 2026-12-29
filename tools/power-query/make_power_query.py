@@ -16,6 +16,11 @@ PLANT = 0xEA5655E4             # power plant: efficiency, capacities, power used
 WASTE_TO_ENERGY = 0x6A562F56   # the same and the trash incinerated
 UTILITY = 0x2A56675C           # monthly maintenance cost only
 
+# The cost in the Maxis utility window is that of landmarks: the handler of the control 0x1049 (0x004C8DB0, source: disasm)
+# asks the budget only for the purpose 0xAA59670C. The handler of 0x106C (0x004C9310) adds up all the purposes of the
+# building, as NEON's windows of transformers and batteries do.
+LANDMARK_COST, MONTHLY_COST = 0x00001049, 0x0000106C
+
 # The IDs are those of NEON's windows (CAMTeam/SC4-Nex-gen-Energy-Operating-System, NEON/0 Core/UI) on purpose: a lot
 # names one ID, and NEON's window replaces this one when NEON is installed and loads later.
 WINDOWS = {
@@ -43,12 +48,12 @@ TEXTS = {
     0xBBF61FDE: '#service_company_name#',
     0x03151404: '#civic_jobs_label#',
     0x6D94E37F: '#jobs_low_wealth# / #jobs_medium_wealth# / #jobs_high_wealth#',
-    0x035DD02D: '#pollution_at_center#\r\n#pollution_radii#',
+    0x035DD02D: '#pollution_at_center#',
 }
 # Rows added under the Maxis ones: label, value (None: one text as wide as the window), height.
 ROWS = (
     (0x03151404, 0x6D94E37F, 18),
-    (0x035DD02D, None, 36),
+    (0x035DD02D, None, 18),
     (0xD4B6392C, 0x82404463, 18),
     (0x3595A589, 0xED35B2D2, 18),
     (0xEF21FB9C, 0xBBF61FDE, 18),
@@ -78,15 +83,14 @@ def is_value(line):
     return 'clsid=GZWinText ' in line and 'align=righttop' in line
 
 
-def text_control(model, values, instance, wrapped=False):
+def text_control(model, values, instance):
     """A copy of the Maxis control `model`, not filled by the game, that shows the text `instance`."""
     line = re.sub(r' id=0x[0-9a-fA-F]+', '', model)
     line = re.sub(r' caption="[^"]*"', '', line)
     line = re.sub(r' captionres=\{[^}]*\}', '', line)
     line = set_area(line, values)
-    caption = ' caption="%s" captionres={%08x,%08x}' % (TEXTS[instance].split('\r\n')[0], TEXT_GROUP, instance)
-    line = re.sub(r'( fillcolor=\([^)]*\))', lambda m: m.group(1) + caption, line, count=1)
-    return line.replace('wrapped=no', 'wrapped=yes') if wrapped else line
+    caption = ' caption="%s" captionres={%08x,%08x}' % (TEXTS[instance], TEXT_GROUP, instance)
+    return re.sub(r'( fillcolor=\([^)]*\))', lambda m: m.group(1) + caption, line, count=1)
 
 
 def make_window(text):
@@ -120,13 +124,21 @@ def make_window(text):
     rows, top = [], bottom
     for label, value, height in ROWS:
         if value is None:
-            rows.append(text_control(label_model, (LABEL_LEFT, top, right, top + height), label, wrapped=True))
+            rows.append(text_control(label_model, (LABEL_LEFT, top, right, top + height), label))
         else:
             rows.append(text_control(label_model, (LABEL_LEFT, top, LABEL_LEFT + LABEL_WIDTH, top + height), label))
             rows.append(text_control(value_model, (LABEL_LEFT + LABEL_WIDTH, top, right, top + height), value))
         top += height
     at = max(labels + values) + 1
     return '\r\n'.join(lines[:at] + rows + lines[at:])
+
+
+def utility_window(text):
+    """The Maxis utility window with the cost of any building."""
+    old, new = (' id=0x%08x ' % i for i in (LANDMARK_COST, MONTHLY_COST))
+    if text.count(old) != 1:
+        raise ValueError('not the Maxis utility window')
+    return make_window(text.replace(old, new))
 
 
 def ltext(text):
@@ -140,7 +152,8 @@ def entry(t, g, i, data):
 def build(maxis):
     """{file name: entries}, from the Maxis windows {instance: text}."""
     files = {'CAM_Power_Query.dat':
-             [entry(UI, UI_GROUP, i, make_window(maxis[source]).encode('latin-1')) for i, source in WINDOWS.items()]
+             [entry(UI, UI_GROUP, i, (utility_window if source == UTILITY else make_window)(maxis[source])
+                    .encode('latin-1')) for i, source in WINDOWS.items()]
              + [entry(LTEXT, TEXT_GROUP, i, ltext(text)) for i, text in TEXTS.items()]}
     with open(os.path.join(HERE, 'labels.json'), encoding='utf-8') as f:
         languages = json.load(f)['languages']
